@@ -1,4 +1,4 @@
-// sysex_engine.js  -  v2.0.0 for SysEx_Record_Send.amxd v2.0.0
+// sysex_engine.js  -  v2.0.0 for SysEx_Dump_Send_v2.0.0.amxd
 // Version 1 = the CF SysEx recorder this device grew from.
 // Keep this file in the same folder as the .amxd (or freeze the device in Max).
 //

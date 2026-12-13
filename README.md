@@ -1,11 +1,11 @@
-# SysEx Record Send — 2.0.0
+# SysEx Dump Send — 2.0.0
 
 A Max for Live MIDI device for Ableton Live 12 that captures, shows, edits, saves and resends synth SysEx dumps.
 
 Version 1 is CF SysEx Recorder, the device this one was built from. Version 2.0.0 is this device.
 
 ## Install
-- Keep `SysEx_Record_Send.amxd` and `sysex_engine.js` in the same folder.
+- Keep `SysEx_Dump_Send_v2.0.0.amxd` and `sysex_engine.js` in the same folder. Don't rename `sysex_engine.js`: the device loads it by that name.
 - Drag the `.amxd` onto a MIDI track. Set MIDI From / MIDI To to your synth and arm the track (or Monitor In).
 - Live Settings > Link, Tempo & MIDI: synth input and output **Track** on, not a Control Surface. Close MIDI-OX.
 - The status line should read `SysEx v2.0.0 ready - listening`.
