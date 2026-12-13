@@ -1,4 +1,4 @@
-// sysex_engine.js  -  v5 (simple) for SysEx_Record_Send.amxd v5
+// sysex_engine.js  -  v6.10 for SysEx_Record_Send.amxd v6
 // Keep this file in the same folder as the .amxd (or freeze the device in Max).
 //
 // The device always listens. Every SysEx message that arrives is added to the cache,
@@ -184,10 +184,42 @@ function mpause(v) { msgPause = Math.max(0, Math.round(v)); }
 // ------------------------------------------------------------------ incoming
 function sx(b) { feed(b & 255); }
 
+// Notes, CCs etc. are passed through as whole messages, also while sending.
+// (Dropping them while a dump was being sent lost note-offs = stuck notes, and clock.)
+// Each message is output in one go, so a SysEx being sent can never land inside it.
+var thru = [], thruStatus = 0, thruNeed = 0;
+
+function dataLen(s) {
+    if (s >= 0xF0) return (s === 0xF1 || s === 0xF3) ? 1 : (s === 0xF2 ? 2 : 0);
+    var hi = s & 0xF0;
+    return (hi === 0xC0 || hi === 0xD0) ? 1 : 2;
+}
+
+function thruFlush() {
+    var i;
+    for (i = 0; i < thru.length; i++) outlet(2, thru[i]);
+    thru = [];
+}
+
+function passThru(b) {
+    if (b >= 0x80) {                                                   // status byte
+        thruStatus = b; thruNeed = dataLen(b); thru = [b];
+        if (thruNeed === 0) { thruFlush(); thruStatus = 0; }
+        return;
+    }
+    if (thruStatus === 0) return;                                      // stray data byte
+    if (thru.length === 0) thru = [thruStatus];                        // running status
+    thru.push(b);
+    if (thru.length > thruNeed) {
+        thruFlush();
+        if (thruStatus >= 0xF0) thruStatus = 0;                        // no running status for system msgs
+    }
+}
+
 function rx(b) {
     b = b & 255;
-    if (b >= 248) { if (!sending) outlet(2, b); return; }          // clock etc: pass, never stored
-    if (b === 240) { miInSx = true; if (useMidiin) feed(b); return; }
+    if (b >= 248) { outlet(2, b); return; }                            // clock etc: pass at once, never stored
+    if (b === 240) { miInSx = true; thru = []; thruStatus = 0; if (useMidiin) feed(b); return; }
     if (miInSx) {
         if (b < 128 || b === 247) {
             if (useMidiin) feed(b);
@@ -197,7 +229,8 @@ function rx(b) {
         miInSx = false;
         if (useMidiin) feed(b);
     }
-    if (!sending) outlet(2, b);                                        // notes, CCs pass through
+    if (b === 247) return;                                             // stray end of SysEx
+    passThru(b);
 }
 
 function feed(b) {
@@ -267,8 +300,16 @@ function test() {
 }
 
 function hex() {
-    var s = arrayfromargs(arguments).join(" ").replace(/[^0-9a-fA-F\s]/g, " ");
-    var toks = s.split(/\s+/), bytes = [], shown = [], i, j, v;
+    // Max turns typed tokens like "06" or "10" into numbers; pad odd-length ones so "6" -> "06"
+    var args = arrayfromargs(arguments), i, j, v;
+    for (i = 0; i < args.length; i++) {
+        if (typeof args[i] === "number") {
+            args[i] = String(Math.round(args[i]));
+            if (args[i].length % 2) args[i] = "0" + args[i];
+        }
+    }
+    var s = args.join(" ").replace(/[^0-9a-fA-F\s]/g, " ");
+    var toks = s.split(/\s+/), bytes = [], shown = [];
     for (i = 0; i < toks.length; i++) {
         for (j = 0; j < toks[i].length; j += 2) {
             v = parseInt(toks[i].substr(j, 2), 16);
@@ -392,7 +433,7 @@ function load() {
         n = Math.min(4096, f.eof - f.position);
         part = f.readbytes(n);
         if (!part || part.length === 0) break;
-        arr = arr.concat(part);
+        for (n = 0; n < part.length; n++) arr.push(part[n]);
     }
     f.close();
     var msgs = splitMsgs(arr);
