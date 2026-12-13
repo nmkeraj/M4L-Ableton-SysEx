@@ -4,7 +4,7 @@
 // The device always listens. Every SysEx message that arrives is added to the cache,
 // which is kept while the device is loaded, until you press Clear (or Load a file).
 //
-// In:  init, rx <byte> (midiin), sx <byte> (sysexin), source 0/1, sendreq, mpause <ms>,
+// In:  init, rx <byte> (midiin), sx <byte> (sysexin), sendreq, mpause <ms>,
 //      test, hex <bytes...>, savereq, save <path>, load <path>, clear, data
 // Out: 0 -> [route status text dialog info last]   (UI)
 //      1 -> [route open] -> [p hexview] (jit.cellblock grid window)
@@ -17,8 +17,12 @@ outlets = 3;
 var VERSION = "v6.10";
 
 var cache = [];                  // captured / loaded messages (arrays of bytes)
-var useMidiin = false;           // IN button: off = sysexin, on = midiin
-var cur = null;                  // SysEx being assembled
+// SysEx can reach the device on sysexin, on midiin or on both (depends on Live version /
+// routing), so both are always read. A message that already arrived on the other input
+// in the last 2 s is the same message twice and is dropped. No switch needed.
+var curSx = null, curMi = null;  // SysEx being assembled, per input
+var recent = [];                 // [{key, src, t, used}] messages accepted in the last 2 s
+var DUP_MS = 2000;
 var miInSx = false;              // midiin stream is inside a SysEx
 var dirty = false;               // UI needs refresh
 var lastMsg = null;
@@ -175,14 +179,10 @@ function init() {
     refresh();
     status("SysEx " + VERSION + " ready - listening. Start a dump on the synth.");
 }
-function source(v) {
-    useMidiin = !!v; cur = null;
-    status("Listening on " + (useMidiin ? "midiin" : "sysexin") + " - if nothing arrives try the other one");
-}
 function mpause(v) { msgPause = Math.max(0, Math.round(v)); }
 
 // ------------------------------------------------------------------ incoming
-function sx(b) { feed(b & 255); }
+function sx(b) { curSx = feed(curSx, b & 255, "sx"); }
 
 // Notes, CCs etc. are passed through as whole messages, also while sending.
 // (Dropping them while a dump was being sent lost note-offs = stuck notes, and clock.)
@@ -219,26 +219,37 @@ function passThru(b) {
 function rx(b) {
     b = b & 255;
     if (b >= 248) { outlet(2, b); return; }                            // clock etc: pass at once, never stored
-    if (b === 240) { miInSx = true; thru = []; thruStatus = 0; if (useMidiin) feed(b); return; }
+    if (b === 240) { miInSx = true; thru = []; thruStatus = 0; curMi = feed(curMi, b, "mi"); return; }
     if (miInSx) {
         if (b < 128 || b === 247) {
-            if (useMidiin) feed(b);
+            curMi = feed(curMi, b, "mi");
             if (b === 247) miInSx = false;
             return;                                                    // SysEx is never echoed back
         }
         miInSx = false;
-        if (useMidiin) feed(b);
+        curMi = null;                                                  // SysEx broken off
     }
     if (b === 247) return;                                             // stray end of SysEx
     passThru(b);
 }
 
-function feed(b) {
-    if (b === 240) { cur = [240]; return; }
-    if (cur === null) return;
-    if (b < 128) { cur.push(b); return; }
-    if (b === 247) { cur.push(247); gotMsg(cur); cur = null; return; }
-    cur = null;
+function feed(cur, b, src) {                   // returns the message still being assembled
+    if (b === 240) return [240];
+    if (cur === null) return null;
+    if (b < 128) { cur.push(b); return cur; }
+    if (b === 247) { cur.push(247); arrive(cur, src); }
+    return null;
+}
+
+function arrive(m, src) {
+    var t = now(), key = m.join(","), i, r;
+    for (i = recent.length - 1; i >= 0; i--) if (t - recent[i].t > DUP_MS) recent.splice(i, 1);
+    for (i = 0; i < recent.length; i++) {
+        r = recent[i];
+        if (!r.used && r.src !== src && r.key === key) { r.used = true; return; }   // same msg, other input
+    }
+    recent.push({ key: key, src: src, t: t, used: false });
+    gotMsg(m);
 }
 
 function gotMsg(m) {
