@@ -1,11 +1,12 @@
-// sysex_engine.js  -  v6.11 for SysEx_Record_Send.amxd v6
+// sysex_engine.js  -  v2.0.0 for SysEx_Record_Send.amxd v2.0.0
+// Version 1 = the CF SysEx recorder this device grew from.
 // Keep this file in the same folder as the .amxd (or freeze the device in Max).
 //
 // The device always listens. Every SysEx message that arrives is added to the cache,
 // which is kept while the device is loaded, until you press Clear (or Load a file).
 //
-// In:  init, rx <byte> (midiin), sx <byte> (sysexin), sendreq, mpause <ms>,
-//      test, hex <bytes...>, savereq, save <path>, load <path>, clear, data
+// In:  init, rx <byte> (midiin), sx <byte> (sysexin), source 0/1, sendreq, mpause <ms>,
+//      test, hex <bytes...>, savereq, save <path>, load <path>, clear, data, edit <col row value>, editmode 0/1
 // Out: 0 -> [route status text dialog info last]   (UI)
 //      1 -> [route open] -> [p hexview] (jit.cellblock grid window)
 //      2 -> [midiout]
@@ -14,15 +15,11 @@ autowatch = 0;
 inlets = 1;
 outlets = 3;
 
-var VERSION = "v6.11";
+var VERSION = "v2.0.0";
 
 var cache = [];                  // captured / loaded messages (arrays of bytes)
-// SysEx can reach the device on sysexin, on midiin or on both (depends on Live version /
-// routing), so both are always read. A message that already arrived on the other input
-// in the last 2 s is the same message twice and is dropped. No switch needed.
-var curSx = null, curMi = null;  // SysEx being assembled, per input
-var recent = [];                 // [{key, src, t, used}] messages accepted in the last 2 s
-var DUP_MS = 2000;
+var useMidiin = false;           // IN button: off = sysexin, on = midiin
+var cur = null;                  // SysEx being assembled
 var miInSx = false;              // midiin stream is inside a SysEx
 var dirty = false;               // UI needs refresh
 var lastMsg = null;
@@ -76,7 +73,24 @@ var NOVATION_TYPE = { 0x01: "Synth" };
 var NOVATION_MODEL = { 0x41: "K-Station", 0x42: "Xio" };
 var ROLAND_CMD = { 0x11: "RQ1 Request", 0x12: "DT1 Data", 0x40: "WSD", 0x41: "RQD", 0x42: "DAT" };
 
-function findName(m) {                          // longest run of readable text = probably the patch name
+// fixed text fields for models whose layout we know: [{s: first byte, n: length}], the first one is the name
+function knownText(m) {
+    if (m.length === 270 && m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m[4] === 0x01 && m[5] === 0x42)
+        return [{ s: 0xA4, n: 16 }, { s: 0xCD, n: 16 }];        // Xio sound: name, and "K-STATION PROG"
+    return null;
+}
+
+function findName(m) {
+    var kt = knownText(m);
+    if (kt) {
+        var t = "", q;
+        for (q = kt[0].s; q < kt[0].s + kt[0].n; q++) t += (m[q] >= 0x20 && m[q] <= 0x7E) ? String.fromCharCode(m[q]) : " ";
+        return t.replace(/^\s+|\s+$/g, "");
+    }
+    return findNameGuess(m);
+}
+
+function findNameGuess(m) {                          // longest run of readable text = probably the patch name
     var best = "", run = "", i, c;
     for (i = 1; i < m.length - 1; i++) {
         c = m[i];
@@ -179,77 +193,37 @@ function init() {
     refresh();
     status("SysEx " + VERSION + " ready - listening. Start a dump on the synth.");
 }
+function source(v) {
+    useMidiin = !!v; cur = null;
+    status("Listening on " + (useMidiin ? "midiin" : "sysexin") + " - if nothing arrives try the other one");
+}
 function mpause(v) { msgPause = Math.max(0, Math.round(v)); }
 
 // ------------------------------------------------------------------ incoming
-function sx(b) { curSx = feed(curSx, b & 255, "sx"); }
-
-// Notes, CCs etc. are passed through as whole messages, also while sending.
-// (Dropping them while a dump was being sent lost note-offs = stuck notes, and clock.)
-// Each message is output in one go, so a SysEx being sent can never land inside it.
-var thru = [], thruStatus = 0, thruNeed = 0;
-
-function dataLen(s) {
-    if (s >= 0xF0) return (s === 0xF1 || s === 0xF3) ? 1 : (s === 0xF2 ? 2 : 0);
-    var hi = s & 0xF0;
-    return (hi === 0xC0 || hi === 0xD0) ? 1 : 2;
-}
-
-function thruFlush() {
-    var i;
-    for (i = 0; i < thru.length; i++) outlet(2, thru[i]);
-    thru = [];
-}
-
-function passThru(b) {
-    if (b >= 0x80) {                                                   // status byte
-        thruStatus = b; thruNeed = dataLen(b); thru = [b];
-        if (thruNeed === 0) { thruFlush(); thruStatus = 0; }
-        return;
-    }
-    if (thruStatus === 0) return;                                      // stray data byte
-    if (thru.length === 0) thru = [thruStatus];                        // running status
-    thru.push(b);
-    if (thru.length > thruNeed) {
-        thruFlush();
-        if (thruStatus >= 0xF0) thruStatus = 0;                        // no running status for system msgs
-    }
-}
+function sx(b) { feed(b & 255); }
 
 function rx(b) {
     b = b & 255;
-    if (b >= 248) { outlet(2, b); return; }                            // clock etc: pass at once, never stored
-    if (b === 240) { miInSx = true; thru = []; thruStatus = 0; curMi = feed(curMi, b, "mi"); return; }
+    if (b >= 248) { if (!sending) outlet(2, b); return; }          // clock etc: pass, never stored
+    if (b === 240) { miInSx = true; if (useMidiin) feed(b); return; }
     if (miInSx) {
         if (b < 128 || b === 247) {
-            curMi = feed(curMi, b, "mi");
+            if (useMidiin) feed(b);
             if (b === 247) miInSx = false;
             return;                                                    // SysEx is never echoed back
         }
         miInSx = false;
-        curMi = null;                                                  // SysEx broken off
+        if (useMidiin) feed(b);
     }
-    if (b === 247) return;                                             // stray end of SysEx
-    passThru(b);
+    if (!sending) outlet(2, b);                                        // notes, CCs pass through
 }
 
-function feed(cur, b, src) {                   // returns the message still being assembled
-    if (b === 240) return [240];
-    if (cur === null) return null;
-    if (b < 128) { cur.push(b); return cur; }
-    if (b === 247) { cur.push(247); arrive(cur, src); }
-    return null;
-}
-
-function arrive(m, src) {
-    var t = now(), key = m.join(","), i, r;
-    for (i = recent.length - 1; i >= 0; i--) if (t - recent[i].t > DUP_MS) recent.splice(i, 1);
-    for (i = 0; i < recent.length; i++) {
-        r = recent[i];
-        if (!r.used && r.src !== src && r.key === key) { r.used = true; return; }   // same msg, other input
-    }
-    recent.push({ key: key, src: src, t: t, used: false });
-    gotMsg(m);
+function feed(b) {
+    if (b === 240) { cur = [240]; return; }
+    if (cur === null) return;
+    if (b < 128) { cur.push(b); return; }
+    if (b === 247) { cur.push(247); gotMsg(cur); cur = null; return; }
+    cur = null;
 }
 
 function gotMsg(m) {
@@ -311,16 +285,8 @@ function test() {
 }
 
 function hex() {
-    // Max turns typed tokens like "06" or "10" into numbers; pad odd-length ones so "6" -> "06"
-    var args = arrayfromargs(arguments), i, j, v;
-    for (i = 0; i < args.length; i++) {
-        if (typeof args[i] === "number") {
-            args[i] = String(Math.round(args[i]));
-            if (args[i].length % 2) args[i] = "0" + args[i];
-        }
-    }
-    var s = args.join(" ").replace(/[^0-9a-fA-F\s]/g, " ");
-    var toks = s.split(/\s+/), bytes = [], shown = [];
+    var s = arrayfromargs(arguments).join(" ").replace(/[^0-9a-fA-F\s]/g, " ");
+    var toks = s.split(/\s+/), bytes = [], shown = [], i, j, v;
     for (i = 0; i < toks.length; i++) {
         for (j = 0; j < toks[i].length; j += 2) {
             v = parseInt(toks[i].substr(j, 2), 16);
@@ -339,7 +305,11 @@ function hex() {
 // column 0 = offset (hex), columns 1..16 = bytes; a header row before each message
 // marks bytes that belong to real words (runs of readable text with letters); "@" (40h) is filler
 function textMask(m) {
-    var mask = [], i, j, start = -1, run;
+    var mask = [], i, j, start = -1, run, kt = knownText(m);
+    if (kt) {
+        for (i = 0; i < kt.length; i++) for (j = kt[i].s; j < kt[i].s + kt[i].n; j++) mask[j] = true;
+        return mask;
+    }
     for (i = 0; i <= m.length; i++) {
         var c = i < m.length ? m[i] : 0;
         var ok = i > 0 && i < m.length - 1 && c >= 0x20 && c <= 0x7E && c !== 0x40;
@@ -354,11 +324,52 @@ function textMask(m) {
     return mask;
 }
 
-var colored = [];                               // cells painted blue last time (reset before redraw)
+var editMode = true;                            // the Data window is always editable (double-click a cell)                           // Edit switch on the device: off = Data window read-only
+
+function editmode(v) {
+    editMode = !!v;
+    status(editMode ? "Edit ON: type  name New Name  or  00A5 52  in the box" : "Edit OFF: the box sends requests to the synth");
+}
+
+var rowInfo = [];                               // grid row -> {m: message index, k: first byte, head: true for header rows}
+
+function msgInfo(m) {                           // what to colour and label in one message
+    var mask = textMask(m), fl = fields(m), known = [], labels = {}, x, y, row;
+    for (x = 0; x < fl.length; x++) {
+        for (y = fl[x].i; y < fl[x].i + fl[x].n; y++) known[y] = true;
+        row = Math.floor(fl[x].i / 16);
+        labels[row] = (labels[row] ? labels[row] + "  " : "") + fl[x].label;
+    }
+    return { mask: mask, known: known, labels: labels };
+}
+
+function renderHead(i, r) {
+    var m = cache[i], nm = findName(m);
+    outlet(1, ["set", 0, r, "#" + (i + 1)]);
+    outlet(1, ["set", 1, r, String(m.length)]);
+    outlet(1, ["set", 2, r, "bytes"]);
+    outlet(1, ["set", 17, r, nm ? nm : "(no name)"]);
+}
+
+function renderRow(i, k, r, info) {
+    var m = cache[i], j, txt = "", col;
+    outlet(1, ["set", 0, r, ("000" + k.toString(16).toUpperCase()).slice(-4)]);
+    for (j = k; j < k + 16; j++) {
+        col = 1 + j - k;
+        if (j >= m.length) { outlet(1, ["set", col, r, ""]); continue; }
+        outlet(1, ["set", col, r, hx(m[j])]);
+        if (info.known[j]) { outlet(1, ["cell", col, r, "frgb", 0, 140, 60]); txt += " "; }
+        else if (info.mask[j]) { outlet(1, ["cell", col, r, "frgb", 0, 70, 230]); txt += String.fromCharCode(m[j]); }
+        else { outlet(1, ["cell", col, r, "frgb", 0, 0, 0]); txt += " "; }
+    }
+    txt = txt.replace(/^\s+|\s+$/g, "");
+    if (info.labels[k / 16]) txt = info.labels[k / 16] + (txt ? "  " + txt : "");
+    outlet(1, ["set", 17, r, txt]);
+}
 
 function data() {
-    // columns: 0 = offset, 1-16 = the 16 bytes (name bytes in blue), 17 = text (only real words)
-    var rows = 0, i, k, j, r = 0, txt, mask, nm;
+    // columns: 0 = offset, 1-16 = the 16 bytes (green = known header, blue = name), 17 = labels and text
+    var rows = 0, i, k, r = 0, info;
     for (i = 0; i < cache.length; i++) rows += 1 + Math.ceil(cache[i].length / 16);
     outlet(1, "open");
     outlet(1, "cols", 18);
@@ -367,45 +378,143 @@ function data() {
     outlet(1, "col", 0, "width", 44);
     outlet(1, "col", 17, "width", 300);
     outlet(1, "rowheight", 18);
+    outlet(1, "selmode", 5);                    // 5 = inline edit: double-click a cell to type in it
     outlet(1, "clear", "all");
-    for (i = 0; i < colored.length; i++) outlet(1, ["cell", colored[i][0], colored[i][1], "frgb", 0, 0, 0]);
-    colored = [];
+    rowInfo = [];
     if (cache.length === 0) outlet(1, ["set", 0, 0, "empty"]);
     for (i = 0; i < cache.length; i++) {
-        outlet(1, ["set", 0, r, "#" + (i + 1)]);
-        outlet(1, ["set", 1, r, String(cache[i].length)]);
-        outlet(1, ["set", 2, r, "bytes"]);
-        nm = findName(cache[i]);
-        outlet(1, ["set", 17, r, nm ? nm : "(no name)"]);
-        r++;
-        mask = textMask(cache[i]);
-        var fl = fields(cache[i]), known = [], labels = {}, x, y;
-        for (x = 0; x < fl.length; x++) {
-            for (y = fl[x].i; y < fl[x].i + fl[x].n; y++) known[y] = true;
-            var row = Math.floor(fl[x].i / 16);
-            labels[row] = (labels[row] ? labels[row] + "  " : "") + fl[x].label;
-        }
-        for (k = 0; k < cache[i].length; k += 16, r++) {
-            outlet(1, ["set", 0, r, ("000" + k.toString(16).toUpperCase()).slice(-4)]);
-            txt = "";
-            for (j = k; j < k + 16 && j < cache[i].length; j++) {
-                outlet(1, ["set", 1 + j - k, r, hx(cache[i][j])]);
-                if (known[j]) {
-                    outlet(1, ["cell", 1 + j - k, r, "frgb", 0, 140, 60]);
-                    colored.push([1 + j - k, r]);
-                    txt += " ";
-                } else if (mask[j]) {
-                    outlet(1, ["cell", 1 + j - k, r, "frgb", 0, 70, 230]);
-                    colored.push([1 + j - k, r]);
-                    txt += String.fromCharCode(cache[i][j]);
-                } else txt += " ";
-            }
-            txt = txt.replace(/^\s+|\s+$/g, "");
-            if (labels[k / 16]) txt = labels[k / 16] + (txt ? "  " + txt : "");
-            if (txt !== "") outlet(1, ["set", 17, r, txt]);
-        }
+        rowInfo[r] = { m: i, head: true };
+        renderHead(i, r++);
+        info = msgInfo(cache[i]);
+        for (k = 0; k < cache[i].length; k += 16, r++) { rowInfo[r] = { m: i, k: k }; renderRow(i, k, r, info); }
     }
     post("SysEx Data: " + cache.length + " msgs, " + rows + " rows sent to the grid\n");
+}
+
+function redrawMsg(i) {                         // redraw one message's rows in place (keeps the scroll position)
+    var r, info = msgInfo(cache[i]);
+    for (r = 0; r < rowInfo.length; r++) {
+        if (!rowInfo[r] || rowInfo[r].m !== i) continue;
+        if (rowInfo[r].head) renderHead(i, r); else renderRow(i, rowInfo[r].k, r, info);
+    }
+    lastMsg = cache[i]; refresh();
+}
+
+// ------------------------------------------------------------------ editing in the Data window
+function nameSpan(m) {                          // where the name sits: {start, len} of its text field
+    var mask = textMask(m), nm = findName(m), i = 1, j, run;
+    while (i < m.length) {
+        if (!mask[i]) { i++; continue; }
+        for (j = i; j < m.length && mask[j]; j++);
+        run = "";
+        for (var q = i; q < j; q++) run += String.fromCharCode(m[q]);
+        if (nm && run.indexOf(nm) >= 0) return { start: i, len: j - i };
+        i = j;
+    }
+    return null;
+}
+
+function fixChecksum(m) {                       // Roland DT1: checksum = 128 - (sum of address + data) mod 128
+    if (m[1] === 0x41 && m[4] === 0x12 && m.length > 8) {
+        var sum = 0, i;
+        for (i = 5; i < m.length - 2; i++) sum += m[i];
+        m[m.length - 2] = (128 - (sum % 128)) % 128;
+        return true;
+    }
+    return false;
+}
+
+function edit() {                               // from the grid: col row value...
+    var a = arrayfromargs(arguments), col = a[0], r = a[1], val = a.slice(2).join(" ");
+    var ri = rowInfo[r];
+    if (!ri) return;
+    if (!editMode) {                                             // Edit off: undo anything typed into the grid
+        var cur0 = ri.head ? (col === 17 ? findName(cache[ri.m]) : null) : (col >= 1 && col <= 16 ? hx(cache[ri.m][ri.k + col - 1]) : null);
+        if (cur0 !== null && String(val) !== cur0 && parseInt(val, 16) !== cache[ri.m][ri.k + col - 1]) { redrawMsg(ri.m); status("Turn Edit on to change data"); }
+        return;
+    }
+    var m = cache[ri.m];
+    if (ri.head && col === 17) { rename(ri.m, val); return; }
+    if (!ri.head && col === 17) { editText(ri.m, ri.k, val); return; }
+    if (ri.head || col < 1 || col > 16) { redrawMsg(ri.m); return; }
+    var pos = ri.k + col - 1;
+    if (pos >= m.length) return;
+    var s = String(val).replace(/^0x/i, "").replace(/\s/g, "");
+    var v = parseInt(s, 16);
+    if (s === "" || isNaN(v)) { redrawMsg(ri.m); return; }
+    if (v === m[pos]) return;                                    // just a click, nothing changed
+    if (pos === 0 || pos === m.length - 1) { status("F0 and F7 cannot be changed"); redrawMsg(ri.m); return; }
+    if (v < 0 || v > 0x7F) { status("A data byte must be 00 to 7F"); redrawMsg(ri.m); return; }
+    var old = m[pos];
+    m[pos] = v;
+    var ck = fixChecksum(m) ? " - Roland checksum updated" : "";
+    redrawMsg(ri.m);
+    status("Byte " + ("000" + pos.toString(16).toUpperCase()).slice(-4) + ": " + hx(old) + " -> " + hx(v) + " (not saved yet)" + ck);
+}
+
+// Edit box commands (Edit ON):  name <text>  |  [#n] <position> <value>
+function editCommand(t) {
+    t = String(t).replace(/^\s+|\s+$/g, "");
+    if (cache.length === 0) { status("Nothing to edit - receive a dump or Load a file first"); return; }
+    var mi = cache.length - 1, mm = t.match(/^#(\d+)\s+(.*)$/);
+    if (mm) {
+        mi = parseInt(mm[1], 10) - 1; t = mm[2];
+        if (mi < 0 || mi >= cache.length) { status("There is no message #" + (mi + 1)); return; }
+    }
+    var nm = t.match(/^name\s+(.+)$/i);
+    if (nm) { rename(mi, nm[1]); return; }
+    var parts = t.split(/[\s:=,]+/);
+    var ok = parts.length >= 2 && /^[0-9a-fA-F]{1,4}$/.test(parts[0]);
+    for (var q = 1; ok && q < parts.length; q++) if (!/^[0-9a-fA-F]{1,2}$/.test(parts[q])) ok = false;
+    if (!ok) { status("Type  F0 ... F7  (request),  name New Name  or  00A5 52  (one or more bytes)"); return; }
+    var pos = parseInt(parts[0], 16), vals = [], m = cache[mi];
+    for (q = 1; q < parts.length; q++) vals.push(parseInt(parts[q], 16));
+    if (pos === 0 || pos + vals.length > m.length - 1) {
+        status(pos === 0 ? "F0 cannot be changed" : "Past the end - the last byte you can change is " + ("000" + (m.length - 2).toString(16).toUpperCase()).slice(-4));
+        return;
+    }
+    for (q = 0; q < vals.length; q++) if (vals[q] > 0x7F) { status("A data byte must be 00 to 7F (" + hx(vals[q]) + " is not)"); return; }
+    var olds = [], news = [];
+    for (q = 0; q < vals.length; q++) { olds.push(hx(m[pos + q])); m[pos + q] = vals[q]; news.push(hx(vals[q])); }
+    var ck = fixChecksum(m) ? " - Roland checksum updated" : "";
+    redrawMsg(mi);
+    status((cache.length > 1 ? "#" + (mi + 1) + " " : "") + ("000" + pos.toString(16).toUpperCase()).slice(-4) + ": " + olds.join(" ") + " -> " + news.join(" ") + " (not saved yet)" + ck);
+}
+
+function editText(i, k, val) {                  // typed into the text column of a data row
+    var m = cache[i], info = msgInfo(m), j, targets = [], row = "";
+    for (j = k; j < k + 16 && j < m.length; j++) row += info.mask[j] ? String.fromCharCode(m[j]) : " ";
+    var shown = row.replace(/^\s+|\s+$/g, ""), fi = row.search(/\S/);
+    if (fi < 0) {
+        var typed = String(val), lb = info.labels[k / 16];
+        if (lb && typed.indexOf(lb) === 0) typed = typed.substr(lb.length);
+        if (typed.replace(/\s/g, "") === "") return;                 // just a click on an empty cell
+        status("This row has no name letters - change its bytes instead"); redrawMsg(i); return;
+    }
+    for (j = k + fi; j < k + 16 && j < m.length - 1 && info.mask[j]; j++) targets.push(j);
+    var t = String(val), lab = info.labels[k / 16];
+    if (lab && t.indexOf(lab) === 0) t = t.substr(lab.length);
+    t = t.replace(/^\s+/, "").replace(/[^\x20-\x7E]/g, "").replace(/@/g, "");
+    if (t.replace(/\s+$/, "") === shown) return;                    // nothing changed
+    var cut = t.length > targets.length;
+    for (j = 0; j < targets.length; j++) m[targets[j]] = j < t.length ? t.charCodeAt(j) : 0x20;
+    var ck = fixChecksum(m) ? " - Roland checksum updated" : "";
+    redrawMsg(i);
+    status("Text " + ("000" + targets[0].toString(16).toUpperCase()).slice(-4) + ": '" + shown + "' -> '" + t.substr(0, targets.length).replace(/\s+$/, "") + "'" +
+           (cut ? " (cut to " + targets.length + " letters)" : "") + " (not saved yet)" + ck);
+}
+
+function rename(i, text) {
+    var m = cache[i], sp = nameSpan(m), j, c;
+    if (!sp) { status("No name found in this message to change"); redrawMsg(i); return; }
+    text = String(text).replace(/[^\x20-\x7E]/g, "").replace(/@/g, "");
+    if (text.replace(/\s+$/, "") === findName(m)) { status("The name is already '" + findName(m) + "'"); return; }
+    if (text.replace(/\s/g, "") === "") { redrawMsg(i); return; }
+    if (text.length > sp.len) text = text.substr(0, sp.len);
+    for (j = 0; j < sp.len; j++) { c = j < text.length ? text.charCodeAt(j) : 0x20; m[sp.start + j] = c; }
+    var ck = fixChecksum(m) ? " - Roland checksum updated" : "";
+    redrawMsg(i);
+    status("Renamed to '" + text + "' (" + sp.len + " characters max, not saved yet)" + ck);
 }
 
 // ------------------------------------------------------------------ files
@@ -444,7 +553,7 @@ function load() {
         n = Math.min(4096, f.eof - f.position);
         part = f.readbytes(n);
         if (!part || part.length === 0) break;
-        for (n = 0; n < part.length; n++) arr.push(part[n]);
+        arr = arr.concat(part);
     }
     f.close();
     var msgs = splitMsgs(arr);
