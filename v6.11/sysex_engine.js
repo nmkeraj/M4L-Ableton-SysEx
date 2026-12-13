@@ -1,4 +1,4 @@
-// sysex_engine.js  -  v6.10 for SysEx_Record_Send.amxd v6
+// sysex_engine.js  -  v6.11 for SysEx_Record_Send.amxd v6
 // Keep this file in the same folder as the .amxd (or freeze the device in Max).
 //
 // The device always listens. Every SysEx message that arrives is added to the cache,
@@ -14,7 +14,7 @@ autowatch = 0;
 inlets = 1;
 outlets = 3;
 
-var VERSION = "v6.10";
+var VERSION = "v6.11";
 
 var cache = [];                  // captured / loaded messages (arrays of bytes)
 // SysEx can reach the device on sysexin, on midiin or on both (depends on Live version /
