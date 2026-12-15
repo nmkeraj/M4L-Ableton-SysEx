@@ -1,4 +1,4 @@
-// sysex_engine.js  -  v2.3.0 for SysEx_Dump_Send_v2.3.0.amxd
+// sysex_engine.js  -  v2.0.0 for SysEx_Dump_Send.amxd
 // Version 1 = the CF SysEx recorder this device grew from.
 // Keep this file in the same folder as the .amxd (or freeze the device in Max).
 //
@@ -16,7 +16,7 @@ autowatch = 0;
 inlets = 1;
 outlets = 4;
 
-var VERSION = "v2.3.0";
+var VERSION = "v2.0.0";
 
 var cache = [];                  // captured / loaded messages (arrays of bytes)
 // SysEx can reach the device on sysexin, on midiin or on both (depends on Live version /
@@ -44,7 +44,12 @@ var sendTask = new Task(sendStep, this);
 
 // ------------------------------------------------------------------ helpers
 function ui(kind, text) { outlet(0, [kind].concat(String(text).split(" "))); }
-function status(s) { ui("status", s); post("SysEx: " + s + "\n"); }
+var statusText = "", statusAt = 0, IDLE_MS = 6000;
+function status(s, quiet) {                     // the line under the request box: what the device is doing
+    statusText = s; statusAt = now();
+    ui("status", s);
+    if (!quiet) post("SysEx: " + s + "\n");
+}
 function hx(b) { return (b < 16 ? "0" : "") + b.toString(16).toUpperCase(); }
 function head(m, n) {
     var out = [], i;
@@ -201,7 +206,7 @@ function refresh() {
 // ------------------------------------------------------------------ startup / settings
 function init() {
     refresh();
-    status("SysEx " + VERSION + " ready - listening. Start a dump on the synth.");
+    status("Listening");
 }
 
 // ------------------------------------------------------------------ incoming
@@ -322,7 +327,7 @@ function gotMsg(m) {
     if (waitingId && m.length >= 6 && m[1] === 0x7E && m[3] === 0x06 && m[4] === 0x02) {
         waitingId = false; rxActive = false;     // the reply is not a dump: no Receiving / Received
         lastMsg = m; lastIn = ""; dirty = true;
-        status("TEST OK - the synth answered (see the line below; not added to the cache)");
+        status("Test OK - the synth answered");
         return;
     }
     if (sending) return;                       // ignore echoes while restoring
@@ -342,28 +347,29 @@ function onTick() {
         else {
             rxActive = false;
             t = rxMsgs === 0 ? (rxShown ? "Incomplete SysEx - nothing added" : "") : "Received " + rxMsgs + (rxMsgs === 1 ? " msg / " : " msgs / ") + rxBytes +
-                " bytes" + (autoSave ? autoSaveDump(cache.slice(cache.length - rxMsgs)) : " - press Save to keep " + (rxMsgs === 1 ? "it" : "them"));
+                " bytes" + (autoSave ? autoSaveDump(cache.slice(cache.length - rxMsgs)) : "");
         }
         if (t && t !== rxShown) { rxShown = t; status(t); }
     }
     if (monDirty) { monDirty = false; ui("last", lastIn); }
     if (storeDirty && !rxActive) store();
+    if (statusText !== "Listening" && !rxActive && !sending && !waitingId && now() - statusAt > IDLE_MS) status("Listening", true);
     if (waitingId && now() - waitStart > 2000) {
         waitingId = false;
-        status("TEST: no reply in 2 s - check MIDI From / To and that the track is armed");
+        status("Test: no reply - check MIDI From / To and arm the track");
     }
 }
 
 // ------------------------------------------------------------------ send
 function sendreq() {
     if (sending) { stopSend("Sending stopped"); return; }
-    if (cache.length === 0) { status("Nothing to send - receive a dump or Load a file first"); return; }
-    startSend(cache.slice(0), "Sent " + cache.length + " msgs / " + bytesOf(cache) + " bytes");
+    if (cache.length === 0) { status("Nothing to send"); return; }
+    startSend(cache.slice(0), "Sent " + cache.length + (cache.length === 1 ? " msg / " : " msgs / ") + bytesOf(cache) + " bytes");
 }
 
 function startSend(msgs, doneText) {
     plan = msgs; pi = 0; sending = true; sendInfo = doneText;
-    if (msgs.length > 1) status("Sending " + msgs.length + " msgs... press Send to stop");
+    if (msgs.length > 1) status("Sending 1 / " + msgs.length);
     sendStep();
 }
 
@@ -373,7 +379,7 @@ function sendStep() {
     for (i = 0; i < m.length; i++) outlet(2, m[i]);
     pi++;
     if (pi >= plan.length) { sending = false; status(sendInfo); return; }
-    if (pi % 4 === 0) status("Sending " + pi + " / " + plan.length);
+    if (pi % 4 === 0) status("Sending " + (pi + 1) + " / " + plan.length, true);
     sendTask.schedule(gapAfter(m));
 }
 
@@ -383,8 +389,8 @@ function stopSend(msg) { sending = false; sendTask.cancel(); if (msg) status(msg
 function test() {
     if (sending) { status("Busy sending"); return; }
     waitingId = true; waitStart = now();
-    status("TEST: Identity Request sent - waiting for a reply...");
-    startSend([[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]], "TEST: Identity Request sent - waiting for a reply...");
+    status("Test: waiting for reply...");
+    startSend([[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]], "Test: waiting for reply...");
 }
 
 function hex() {
@@ -405,11 +411,11 @@ function hex() {
             bytes.push(v); shown.push(hx(v));
         }
     }
-    if (bytes.length === 0) { status("No valid hex bytes"); return; }
+    if (bytes.length === 0) { status("No hex bytes"); return; }
     outlet(0, ["text"].concat(shown));
-    if (bytes[0] !== 240 || bytes[bytes.length - 1] !== 247) { status("A request must start with F0 and end with F7"); return; }
+    if (bytes[0] !== 240 || bytes[bytes.length - 1] !== 247) { status("A request starts with F0 and ends with F7"); return; }
     if (sending) { status("Busy sending"); return; }
-    startSend([bytes], "Request sent (" + bytes.length + " bytes) - the reply will be added to the cache");
+    startSend([bytes], "Request sent");
 }
 
 // ------------------------------------------------------------------ Data window (grid)
@@ -607,9 +613,9 @@ function insertBytes(i, pos, text) {
     if (pos === 0) { status("Nothing can go before F0"); redrawMsg(i); return; }
     if (isDT1(m) && pos === m.length - 1) pos = m.length - 2;     // Roland: new data goes before the checksum
     cache[i] = m.slice(0, pos).concat(bytes, m.slice(pos));
-    var ck = fixChecksum(cache[i]) ? " - Roland checksum updated" : "";
+    fixChecksum(cache[i]);
     edited = true; lastMsg = cache[i]; lastIn = ""; data(); refresh();                       // refresh: the byte count changed
-    status("Inserted " + bytes.length + " byte" + (bytes.length > 1 ? "s" : "") + " at " + off4(pos) + " - now " + cache[i].length + " bytes" + ck);
+    status("Inserted " + bytes.length + " byte" + (bytes.length > 1 ? "s" : "") + " at " + off4(pos));
 }
 
 function deleteBytes(i, pos, text) {
@@ -619,11 +625,10 @@ function deleteBytes(i, pos, text) {
     var end = isDT1(m) ? m.length - 2 : m.length - 1;           // never the F7, nor the Roland checksum
     if (pos >= end) { status("The Roland checksum cannot be deleted - it is recalculated"); redrawMsg(i); return; }
     n = Math.min(n, end - pos);
-    var gone = m.slice(pos, pos + n);
     cache[i] = m.slice(0, pos).concat(m.slice(pos + n));
-    var ck = fixChecksum(cache[i]) ? " - Roland checksum updated" : "";
+    fixChecksum(cache[i]);
     edited = true; lastMsg = cache[i]; lastIn = ""; data(); refresh();                       // refresh: the byte count changed
-    status("Deleted " + n + " byte" + (n > 1 ? "s" : "") + " at " + off4(pos) + " (" + head(gone, 6) + ") - now " + cache[i].length + " bytes" + ck);
+    status("Deleted " + n + " byte" + (n > 1 ? "s" : "") + " at " + off4(pos));
 }
 
 function editText(i, k, val) {                  // typed into the text column of a data row
@@ -654,7 +659,7 @@ var SAVE_FORMATS = ["syx", "mid", "txt"], saveFormat = "syx";
 function saveformat(v) { saveFormat = SAVE_FORMATS[Math.max(0, Math.min(2, Math.round(v)))]; }
 
 function savereq() {
-    if (cache.length === 0) { status("Nothing to save - the cache is empty"); return; }
+    if (cache.length === 0) { status("Nothing to save"); return; }
     // Max's savedialog treats this as a file type it doesn't know, so the dialog lists "All Files (*.*)"
     // instead of its text types. (It does not fill in the name; Max offers no way to filter .syx/.mid/.txt.)
     outlet(0, ["dialog", "symbol", saveName()]);
@@ -695,7 +700,7 @@ function save() {
     if (err) { status("Save FAILED - " + err); return; }
     edited = false; folder = dirOf(p); storeLater(); refresh();
     status("Saved " + base(p));                                       // file name only: a full path does not fit
-    if (autoPending) { autoPending = false; status("Saved " + base(p) + " - Auto Save now uses this folder"); }
+    if (autoPending) { autoPending = false; status("Saved " + base(p) + " - Auto Save uses this folder"); }
 }
 
 function load() {
@@ -715,7 +720,7 @@ function load() {
     if (msgs.length === 0) { status("No SysEx found in " + base(p)); return; }
     cache = msgs; lastMsg = msgs[msgs.length - 1]; lastIn = ""; edited = false; folder = dirOf(p);
     refresh();
-    status("Loaded " + msgs.length + " msgs from " + base(p) + " - press Send to restore");
+    status("Loaded " + base(p) + " - " + msgs.length + (msgs.length === 1 ? " msg" : " msgs"));
 }
 
 // ------------------------------------------------------------------ Standard MIDI Files (.mid)
@@ -856,7 +861,7 @@ function restore() {
     if (msgs.length === 0) return;
     cache = msgs; lastMsg = msgs[msgs.length - 1]; lastIn = ""; edited = false;
     refresh(); storeDirty = false;
-    status("Restored " + msgs.length + (msgs.length === 1 ? " msg" : " msgs") + " from the Live set - press Send to recall the synth");
+    status("Restored " + msgs.length + (msgs.length === 1 ? " msg" : " msgs") + " from the Live set");
 }
 
 // ------------------------------------------------------------------ Auto Save
@@ -866,8 +871,7 @@ var autoSave = false, autoPending = false;
 
 function autosave(v) {
     autoSave = !!v;
-    if (autoSave && !folder) status("Auto Save on - the first dump asks once for the folder");
-    else if (autoSave) status("Auto Save on - dumps go to " + folder.replace(/\/$/, "").replace(/^.*\//, "") + " as ." + saveFormat);
+    if (autoSave) status(folder ? "Auto Save on" : "Auto Save on - the first dump asks for a folder");
 }
 
 function stamp() {
@@ -880,16 +884,16 @@ function autoSaveDump(msgs) {                   // returns the end of the "Recei
     var nm = msgs.length === 1 ? findName(msgs[0]).replace(/[\\\/:*?"<>|]/g, "").replace(/^[\s.]+|[\s.]+$/g, "") : "";
     var p = folder + (nm || "SysEx dump") + " " + stamp() + "." + saveFormat;
     var err = writeMsgs(p, msgs);
-    return err ? " - Auto Save FAILED: " + err : " - auto-saved " + base(p);
+    return err ? " - Auto Save FAILED: " + err : " - saved " + base(p);
 }
 
 function clear() {
     cache = []; lastMsg = null; lastIn = ""; edited = false; emptyOk = true;
     refresh();
-    status("Cache cleared - listening");
+    status("Cleared");
 }
 
 // in: autosave 0/1, restore <stored list> (from the pattr when the Live set opens)
-function anything() { status("Engine got unknown message: " + messagename); }
+function anything() { status("Unknown message: " + messagename); }
 
 function notifydeleted() { tick.cancel(); sendTask.cancel(); }

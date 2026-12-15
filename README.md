@@ -1,14 +1,15 @@
-# SysEx Dump Send — 2.3.0
+# SysEx Dump Send — 2.0.0
 
 A Max for Live MIDI device for Ableton Live 12 that captures, shows, edits, saves and resends synth SysEx dumps.
 
 Version 1 is CF SysEx Recorder, the device this one was built from. Version 2.0.0 is this device.
 
 ## Install
-- Keep `SysEx_Dump_Send_v2.3.0.amxd` and `sysex_engine.js` in the same folder. Don't rename `sysex_engine.js`: the device loads it by that name.
+- Keep `SysEx_Dump_Send.amxd` and `sysex_engine.js` in the same folder. Don't rename `sysex_engine.js`: the device loads it by that name.
 - Drag the `.amxd` onto a MIDI track. Set MIDI From / MIDI To to your synth and arm the track (or Monitor In).
 - Live Settings > Link, Tempo & MIDI: synth input and output **Track** on, not a Control Surface. Close MIDI-OX.
-- The status line should read `SysEx v2.3.0 ready - listening`.
+- The status line should read `Listening`.
+- To update, replace both files: the name stays the same, so Live sets that use the device get the new version. This branch (`main`) always holds the current version; older ones are in the `archive/` branches.
 - One-file copy (optional): open the device in the Max editor (Edit button in its title bar), click the snowflake **Freeze Device** at the bottom of the editor window, and save. The frozen `.amxd` carries `sysex_engine.js` inside it. To change the script later, unfreeze first.
 
 ## Buttons
@@ -25,12 +26,12 @@ Request box: type hex `F0 ... F7` and press Enter.
 
 The device always listens: every SysEx message goes into the cache until Clear or Load.
 
-While a dump comes in the status line shows `Receiving...` (with a running count for dumps of several messages); 0.6 s after the last byte it shows `Received 1 msg / 270 bytes - press Save to keep it`.
+The status line shows what the device is doing: `Listening`, `Receiving...` (with a running count for dumps of several messages), `Received 1 msg / 270 bytes` 0.6 s after the last byte, `Sending 4 / 12`, `Sent ...`, `Saved ...`, `Loaded ...`, `Test: waiting for reply...`. A result stays for 6 s, then the line goes back to `Listening`.
 
 SysEx is read from both `sysexin` and `midiin` (Live delivers it to one or the other, or both); a message that arrives on both is kept once. Notes, CCs and clock pass through to MIDI To, also while a dump is being sent.
 
 ## Kept in the Live set
-The cache is saved with the Live set (as a hidden data parameter, not automatable). When you open the set again the status line says `Restored 1 msg from the Live set - press Send to recall the synth`: press Send and the synth is back where it was for that song. This copy lives inside the `.als`; it is separate from any `.syx` file you saved, and saving the set never writes `.syx` files.
+The cache is saved with the Live set (as a hidden data parameter, not automatable). When you open the set again the status line says `Restored 1 msg from the Live set`: press Send and the synth is back where it was for that song. This copy lives inside the `.als`; it is separate from any `.syx` file you saved, and saving the set never writes `.syx` files.
 
 ## Auto Save
 Tick **Auto Save** and every completely received dump is written straight away (0.6 s after its last byte) to the folder of your last Save or Load, named after the sound and the time, e.g. `Big Bass 2026-12-14 15-30-05.syx`, in the format chosen next to Save. If no folder is known yet, the first dump opens the Save dialog once. Only received dumps are auto-saved, not later edits in the Data window; the folder and the tick box are kept with the Live set.
