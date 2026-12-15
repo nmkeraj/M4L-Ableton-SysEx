@@ -1,0 +1,895 @@
+// sysex_engine.js  -  v2.3.0 for SysEx_Dump_Send_v2.3.0.amxd
+// Version 1 = the CF SysEx recorder this device grew from.
+// Keep this file in the same folder as the .amxd (or freeze the device in Max).
+//
+// The device always listens. Every SysEx message that arrives is added to the cache,
+// which is kept while the device is loaded, until you press Clear (or Load a file).
+//
+// In:  init, rx <byte> (midiin), sx <byte> (sysexin), sendreq,
+//      test, hex <bytes...>, saveformat 0/1/2, savereq, save <path>, load <path>, clear, data, edit <col row value>
+// Out: 0 -> [route status text dialog info last]   (UI)
+//      1 -> [route open] -> [p hexview] (jit.cellblock grid window)
+//      2 -> [midiout]
+//      3 -> [pattr sysexcache] (stored with the Live set) -> [prepend restore]
+
+autowatch = 0;
+inlets = 1;
+outlets = 4;
+
+var VERSION = "v2.3.0";
+
+var cache = [];                  // captured / loaded messages (arrays of bytes)
+// SysEx can reach the device on sysexin, on midiin or on both (depends on Live version /
+// routing), so both are always read. A message that already arrived on the other input
+// in the last 2 s is the same message twice and is dropped. No switch needed.
+var curSx = null, curMi = null;  // SysEx being assembled, per input
+var recent = [];                 // [{key, src, t, used}] messages accepted in the last 2 s
+var DUP_MS = 2000;
+var miInSx = false;              // midiin stream is inside a SysEx
+var dirty = false;               // UI needs refresh
+var lastMsg = null;
+var lastIn = "";                 // last CC / NRPN / Program line; "" = show the last SysEx
+
+var sending = false, plan = [], pi = 0, sendInfo = "";
+var edited = false;              // cache changed in the Data window since the last Load / Save
+// Pause after each message when sending several: the time the bytes take on a MIDI cable
+// (31250 baud = 0.32 ms per byte) plus 100 ms for the synth to store them. Safe for slow synths.
+function gapAfter(m) { return Math.ceil(m.length * 0.32) + 100; }
+var waitingId = false, waitStart = 0;
+
+var tick = new Task(onTick, this);
+tick.interval = 200;
+tick.repeat();
+var sendTask = new Task(sendStep, this);
+
+// ------------------------------------------------------------------ helpers
+function ui(kind, text) { outlet(0, [kind].concat(String(text).split(" "))); }
+function status(s) { ui("status", s); post("SysEx: " + s + "\n"); }
+function hx(b) { return (b < 16 ? "0" : "") + b.toString(16).toUpperCase(); }
+function head(m, n) {
+    var out = [], i;
+    for (i = 0; i < m.length && i < n; i++) out.push(hx(m[i]));
+    return out.join(" ") + (m.length > n ? " ..." : "");
+}
+function norm(p) { return String(p).replace(/\\/g, "/"); }
+function base(p) { var k = p.lastIndexOf("/"); return k >= 0 ? p.substring(k + 1) : p; }
+function now() { return new Date().getTime(); }
+function bytesOf(list) { var n = 0, i; for (i = 0; i < list.length; i++) n += list[i].length; return n; }
+
+function splitMsgs(a) {
+    var msgs = [], m = null, i, b;
+    for (i = 0; i < a.length; i++) {
+        b = a[i] & 255;
+        if (b === 240) m = [240];
+        else if (m !== null) {
+            if (b >= 128 && b !== 247) { m = null; continue; }
+            m.push(b);
+            if (b === 247) { msgs.push(m); m = null; }
+        }
+    }
+    return msgs;
+}
+
+// ------------------------------------------------------------------ identify a message
+// Only F0 + the manufacturer ID (1 byte, or 3 bytes starting with 00) is standard.
+// What follows is defined by each manufacturer, so the rest is decoded for common makers only.
+var MAKERS1 = { 0x01: "Sequential", 0x04: "Moog", 0x06: "Lexicon", 0x07: "Kurzweil", 0x0F: "Ensoniq",
+    0x10: "Oberheim", 0x18: "E-mu", 0x3E: "Waldorf", 0x40: "Kawai", 0x41: "Roland", 0x42: "Korg",
+    0x43: "Yamaha", 0x44: "Casio", 0x47: "Akai", 0x7D: "Non-commercial", 0x7E: "Universal", 0x7F: "Universal RT" };
+var MAKERS3 = { "00 20 29": "Novation", "00 20 32": "Behringer", "00 20 33": "Access", "00 20 3C": "Elektron",
+    "00 20 6B": "Arturia", "00 00 0E": "Alesis", "00 01 05": "M-Audio", "00 21 09": "Native Instruments" };
+var NOVATION_TYPE = { 0x01: "Synth" };
+var NOVATION_MODEL = { 0x41: "K-Station", 0x42: "Xio" };
+var ROLAND_CMD = { 0x11: "RQ1 Request", 0x12: "DT1 Data", 0x40: "WSD", 0x41: "RQD", 0x42: "DAT" };
+
+// fixed text fields for models whose layout we know: [{s: first byte, n: length}], the first one is the name
+function knownText(m) {
+    if (m.length === 270 && m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m[4] === 0x01 && m[5] === 0x42)
+        return [{ s: 0xA4, n: 16 }, { s: 0xCD, n: 16 }];        // Xio sound: name, and "K-STATION PROG"
+    return null;
+}
+
+function findName(m) {
+    var kt = knownText(m);
+    if (kt) {
+        var t = "", q;
+        for (q = kt[0].s; q < kt[0].s + kt[0].n; q++) t += (m[q] >= 0x20 && m[q] <= 0x7E) ? String.fromCharCode(m[q]) : " ";
+        return t.replace(/^\s+|\s+$/g, "");
+    }
+    return findNameGuess(m);
+}
+
+function findNameGuess(m) {                          // longest run of readable text = probably the patch name
+    var best = "", run = "", i, c;
+    for (i = 1; i < m.length - 1; i++) {
+        c = m[i];
+        if (c >= 0x20 && c <= 0x7E && c !== 0x40) run += String.fromCharCode(c);   // "@" (40h) is filler, not text
+        else { if (score(run) > score(best)) best = run; run = ""; }
+    }
+    if (score(run) > score(best)) best = run;
+    best = best.replace(/^.*@+(?=[A-Za-z0-9])/, "").replace(/^[^A-Za-z0-9]+/, "").replace(/\s+$/, "");
+    return score(best) >= 4 ? best : "";
+}
+function score(t) {                            // > 0 only for text that looks like a real name
+    t = t.replace(/^\s+|\s+$/g, "");
+    if (t.length < 4) return 0;
+    if (/[^A-Za-z0-9 .,'&+\-\/()]/.test(t)) return 0;          // symbols like # _ ^ ` { } ~ = mean settings, not text
+    var letters = (t.match(/[A-Za-z]/g) || []).length, chars = t.replace(/ /g, "").length;
+    if (letters < 3 || letters < chars * 0.6) return 0;           // mostly letters
+    if (!/[a-z]/.test(t) && letters < 5) return 0;                // short all-caps runs are usually settings
+    if (!/[aeiouyAEIOUY]/.test(t)) return 0;                      // real words have vowels
+    return letters;
+}
+
+function identify(m) {
+    if (!m || m.length < 3) return "-";
+    var k3 = m.length > 3 ? hx(m[1]) + " " + hx(m[2]) + " " + hx(m[3]) : "";
+    var maker, idBytes, p;
+    if (m[1] === 0x00) { maker = MAKERS3[k3] || "Maker"; idBytes = k3; p = 4; }
+    else { maker = MAKERS1[m[1]] || "Maker"; idBytes = hx(m[1]); p = 2; }
+    var parts = [maker + " (" + idBytes + ")"], b = m[p], b2 = m[p + 1], b3 = m[p + 2];
+    function add(label, bytes) { parts.push(label + " (" + bytes + ")"); }
+    if (m[1] === 0x7E || m[1] === 0x7F) {
+        add("Device " + (m[2] === 0x7F ? "All" : (m[2] + 1)), hx(m[2]));
+        if (m[1] === 0x7E && m[3] === 0x06 && m[4] === 0x02 && m.length > 9) {
+            var key = "00 " + hx(m[6]) + " " + hx(m[7]);
+            var mk = m[5] === 0 ? (MAKERS3[key] || "Maker") : (MAKERS1[m[5]] || "Maker");
+            var q = m[5] === 0 ? 8 : 6;
+            add("Identity Reply", "06 02");
+            add(mk, m[5] === 0 ? key : hx(m[5]));
+            add("Family", hx(m[q]) + " " + hx(m[q + 1]));
+            add("Model", hx(m[q + 2]) + " " + hx(m[q + 3]));
+        } else add("Sub-ID", hx(m[3]) + " " + hx(m[4]));
+    } else if (m[1] === 0x41) {                                     // Roland: device, model, command
+        add("Device " + (b + 1), hx(b));
+        add("Model" + (b2 === 0x16 ? " D-110/MT-32 Family" : ""), hx(b2));
+        if (ROLAND_CMD[b3]) add(ROLAND_CMD[b3], hx(b3));
+    } else if (m[1] === 0x43) {                                     // Yamaha: 0n/1n/2n = channel n+1
+        add("Channel " + ((b & 0x0F) + 1), hx(b));
+    } else if (m[1] === 0x42) {                                     // Korg: 3n = channel n+1, model, function
+        if ((b & 0xF0) === 0x30) add("Channel " + ((b & 0x0F) + 1), hx(b));
+        add("Model", hx(b2)); add("Function", hx(b3));
+    } else if (maker === "Novation" && m.length > 13) {
+        // Novation synth layout (K-Station manual): type, product, SysEx channel, message type,
+        // control, version, version incr., bank, program, data...
+        add(NOVATION_TYPE[m[4]] || "Type", hx(m[4]));
+        add(NOVATION_MODEL[m[5]] || "Model", hx(m[5]));
+        add(m[6] === 0x7F ? "Channel All" : "Channel " + (m[6] + 1), hx(m[6]));
+        add(m[7] === 0x00 ? "Current Sound" : "Program Dump", hx(m[7]));
+        add(m[7] === 0x00 ? "Program: none" : "Bank " + m[11] + " Program " + m[12], hx(m[11]) + " " + hx(m[12]));
+    }
+    var name = findName(m);
+    if (name) parts.push("Name: " + name);
+    parts.push(m.length + " bytes");
+    return parts.join("  |  ");
+}
+
+// known header bytes: [{i: first byte, n: count, label}]
+function fields(m) {
+    var f = [], add = function (i, n, label) { if (i + n <= m.length) f.push({ i: i, n: n, label: label }); };
+    if (!m || m.length < 4) return f;
+    if (m[1] === 0x00) add(1, 3, MAKERS3[hx(m[1]) + " " + hx(m[2]) + " " + hx(m[3])] || "Maker");
+    else add(1, 1, MAKERS1[m[1]] || "Maker");
+    if (m[1] === 0x7E || m[1] === 0x7F) {
+        add(2, 1, "Device " + (m[2] === 0x7F ? "All" : (m[2] + 1)));
+        add(3, 2, (m[3] === 0x06 && m[4] === 0x02) ? "Identity Reply" : "Sub-ID");
+    } else if (m[1] === 0x41) {
+        add(2, 1, "Device " + (m[2] + 1));
+        add(3, 1, m[3] === 0x16 ? "D-110/MT-32 Family" : "Model");
+        if (ROLAND_CMD[m[4]]) add(4, 1, ROLAND_CMD[m[4]]);
+    } else if (m[1] === 0x43) {
+        add(2, 1, "Channel " + ((m[2] & 0x0F) + 1));
+    } else if (m[1] === 0x42) {
+        if ((m[2] & 0xF0) === 0x30) add(2, 1, "Channel " + ((m[2] & 0x0F) + 1));
+        add(3, 1, "Model");
+    } else if (m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m.length > 13) {
+        add(4, 1, NOVATION_TYPE[m[4]] || "Type");
+        add(5, 1, NOVATION_MODEL[m[5]] || "Model");
+        add(6, 1, m[6] === 0x7F ? "Channel All" : "Channel " + (m[6] + 1));
+        add(7, 1, m[7] === 0x00 ? "Current Sound" : "Program Dump");
+        if (m[7] !== 0x00) add(11, 2, "Bank " + m[11] + " Program " + m[12]);
+    }
+    return f;
+}
+
+function refresh() {
+    storeLater();
+    ui("info", cache.length ? "Cache: " + cache.length + (cache.length === 1 ? " msg / " : " msgs / ") + bytesOf(cache) + " bytes" + (edited ? " - edited" : "") : "Cache: empty");
+    ui("last", lastIn ? lastIn : (lastMsg ? identify(lastMsg) : "-"));
+}
+
+// ------------------------------------------------------------------ startup / settings
+function init() {
+    refresh();
+    status("SysEx " + VERSION + " ready - listening. Start a dump on the synth.");
+}
+
+// ------------------------------------------------------------------ incoming
+function sx(b) { curSx = feed(curSx, b & 255, "sx"); }
+
+// Notes, CCs etc. are passed through as whole messages, also while sending.
+// (Dropping them while a dump was being sent lost note-offs = stuck notes, and clock.)
+// Each message is output in one go, so a SysEx being sent can never land inside it.
+var thru = [], thruStatus = 0, thruNeed = 0;
+
+function dataLen(s) {
+    if (s >= 0xF0) return (s === 0xF1 || s === 0xF3) ? 1 : (s === 0xF2 ? 2 : 0);
+    var hi = s & 0xF0;
+    return (hi === 0xC0 || hi === 0xD0) ? 1 : 2;
+}
+
+function thruFlush() {
+    var i;
+    monitor(thru);
+    for (i = 0; i < thru.length; i++) outlet(2, thru[i]);
+    thru = [];
+}
+
+function passThru(b) {
+    if (b >= 0x80) {                                                   // status byte
+        thruStatus = b; thruNeed = dataLen(b); thru = [b];
+        if (thruNeed === 0) { thruFlush(); thruStatus = 0; }
+        return;
+    }
+    if (thruStatus === 0) return;                                      // stray data byte
+    if (thru.length === 0) thru = [thruStatus];                        // running status
+    thru.push(b);
+    if (thru.length > thruNeed) {
+        thruFlush();
+        if (thruStatus >= 0xF0) thruStatus = 0;                        // no running status for system msgs
+    }
+}
+
+function rx(b) {
+    b = b & 255;
+    if (b >= 248) { outlet(2, b); return; }                            // clock etc: pass at once, never stored
+    if (b === 240) { miInSx = true; thru = []; thruStatus = 0; curMi = feed(curMi, b, "mi"); return; }
+    if (miInSx) {
+        if (b < 128 || b === 247) {
+            curMi = feed(curMi, b, "mi");
+            if (b === 247) miInSx = false;
+            return;                                                    // SysEx is never echoed back
+        }
+        miInSx = false;
+        curMi = null;                                                  // SysEx broken off
+    }
+    if (b === 247) return;                                             // stray end of SysEx
+    passThru(b);
+}
+
+// Receive state for the status line: "Receiving..." while SysEx bytes come in, "Received ..." once
+// nothing has arrived for RX_QUIET ms (a dump of several messages counts as one).
+var RX_QUIET = 600, rxActive = false, rxLast = 0, rxMsgs = 0, rxBytes = 0, rxShown = "";
+
+function feed(cur, b, src) {                   // returns the message still being assembled
+    if (b === 240 || cur !== null) {
+        if (!rxActive && !sending) { rxActive = true; rxMsgs = 0; rxBytes = 0; rxShown = ""; }
+        rxLast = now();
+    }
+    if (b === 240) return [240];
+    if (cur === null) return null;
+    if (b < 128) { cur.push(b); return cur; }
+    if (b === 247) { cur.push(247); arrive(cur, src); }
+    return null;
+}
+
+function arrive(m, src) {
+    var t = now(), key = m.join(","), i, r;
+    for (i = recent.length - 1; i >= 0; i--) if (t - recent[i].t > DUP_MS) recent.splice(i, 1);
+    for (i = 0; i < recent.length; i++) {
+        r = recent[i];
+        if (!r.used && r.src !== src && r.key === key) { r.used = true; return; }   // same msg, other input
+    }
+    recent.push({ key: key, src: src, t: t, used: false });
+    gotMsg(m);
+}
+
+// ------------------------------------------------------------------ MIDI monitor (CC / NRPN / RPN / Program)
+// The bottom line of the device shows the last thing that came in: a SysEx message is described as
+// before, a CC as  MIDI in:  ch1  CC 7 = 100 . CC 99/98 (+ 6/38) are shown as one NRPN line,
+// CC 101/100 (+ 6/38) as RPN. Notes, pitch bend and aftertouch are not shown.
+var monDirty = false, ctl = {};
+
+function monitor(msg) {
+    var st = msg[0], hi = st & 0xF0, ch = (st & 15) + 1, c, v, s, key, text;
+    if (hi === 0xC0) { monAdd("pc" + ch, "ch" + ch + "  Program " + msg[1]); return; }
+    if (hi !== 0xB0) return;
+    c = msg[1]; v = msg[2];
+    s = ctl[ch] || (ctl[ch] = { nm: 127, nl: 127, rm: 127, rl: 127, sel: "", vm: 0 });
+    if (c === 99) { s.nm = v; s.sel = "n"; return; }                 // parameter number parts: no line yet
+    if (c === 98) { s.nl = v; s.sel = "n"; return; }
+    if (c === 101) { s.rm = v; s.sel = "r"; return; }
+    if (c === 100) { s.rl = v; s.sel = "r"; return; }
+    var pm = s.sel === "n" ? s.nm : s.rm, pl = s.sel === "n" ? s.nl : s.rl;
+    if (s.sel && !(s.sel === "r" && pm === 127 && pl === 127) && (c === 6 || c === 38 || c === 96 || c === 97)) {
+        key = s.sel + ch + ":" + pm + ":" + pl;
+        text = "ch" + ch + "  " + (s.sel === "n" ? "NRPN " : "RPN ") + pm + ":" + pl + "  ";
+        if (c === 6) { s.vm = v; text += "= " + v; }
+        else if (c === 38) text += "= " + s.vm + ":" + v + "  (" + (s.vm * 128 + v) + ")";
+        else text += c === 96 ? "+1" : "-1";
+        monAdd(key, text);
+        return;
+    }
+    monAdd("cc" + ch + ":" + c, "ch" + ch + "  CC " + c + " = " + v);
+}
+
+function monAdd(key, text) {
+    lastIn = "MIDI in:  " + text;
+    monDirty = true;                            // shown by onTick (at most 5 times a second)
+}
+
+function gotMsg(m) {
+    if (waitingId && m.length >= 6 && m[1] === 0x7E && m[3] === 0x06 && m[4] === 0x02) {
+        waitingId = false; rxActive = false;     // the reply is not a dump: no Receiving / Received
+        lastMsg = m; lastIn = ""; dirty = true;
+        status("TEST OK - the synth answered (see the line below; not added to the cache)");
+        return;
+    }
+    if (sending) return;                       // ignore echoes while restoring
+    cache.push(m);
+    rxMsgs++; rxBytes += m.length;
+    lastMsg = m; lastIn = ""; dirty = true;
+}
+
+function onTick() {
+    if (dirty) {
+        dirty = false;
+        refresh();
+    }
+    if (rxActive) {
+        var t;
+        if (now() - rxLast < RX_QUIET) t = "Receiving..." + (rxMsgs > 1 ? " " + rxMsgs + " msgs / " + rxBytes + " bytes" : "");
+        else {
+            rxActive = false;
+            t = rxMsgs === 0 ? (rxShown ? "Incomplete SysEx - nothing added" : "") : "Received " + rxMsgs + (rxMsgs === 1 ? " msg / " : " msgs / ") + rxBytes +
+                " bytes" + (autoSave ? autoSaveDump(cache.slice(cache.length - rxMsgs)) : " - press Save to keep " + (rxMsgs === 1 ? "it" : "them"));
+        }
+        if (t && t !== rxShown) { rxShown = t; status(t); }
+    }
+    if (monDirty) { monDirty = false; ui("last", lastIn); }
+    if (storeDirty && !rxActive) store();
+    if (waitingId && now() - waitStart > 2000) {
+        waitingId = false;
+        status("TEST: no reply in 2 s - check MIDI From / To and that the track is armed");
+    }
+}
+
+// ------------------------------------------------------------------ send
+function sendreq() {
+    if (sending) { stopSend("Sending stopped"); return; }
+    if (cache.length === 0) { status("Nothing to send - receive a dump or Load a file first"); return; }
+    startSend(cache.slice(0), "Sent " + cache.length + " msgs / " + bytesOf(cache) + " bytes");
+}
+
+function startSend(msgs, doneText) {
+    plan = msgs; pi = 0; sending = true; sendInfo = doneText;
+    if (msgs.length > 1) status("Sending " + msgs.length + " msgs... press Send to stop");
+    sendStep();
+}
+
+function sendStep() {
+    if (!sending) return;
+    var m = plan[pi], i;
+    for (i = 0; i < m.length; i++) outlet(2, m[i]);
+    pi++;
+    if (pi >= plan.length) { sending = false; status(sendInfo); return; }
+    if (pi % 4 === 0) status("Sending " + pi + " / " + plan.length);
+    sendTask.schedule(gapAfter(m));
+}
+
+function stopSend(msg) { sending = false; sendTask.cancel(); if (msg) status(msg); }
+
+// ------------------------------------------------------------------ test + hex request
+function test() {
+    if (sending) { status("Busy sending"); return; }
+    waitingId = true; waitStart = now();
+    status("TEST: Identity Request sent - waiting for a reply...");
+    startSend([[0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]], "TEST: Identity Request sent - waiting for a reply...");
+}
+
+function hex() {
+    // Max turns typed tokens like "06" or "10" into numbers; pad odd-length ones so "6" -> "06"
+    var args = arrayfromargs(arguments), i, j, v;
+    for (i = 0; i < args.length; i++) {
+        if (typeof args[i] === "number") {
+            args[i] = String(Math.round(args[i]));
+            if (args[i].length % 2) args[i] = "0" + args[i];
+        }
+    }
+    var s = args.join(" ").replace(/[^0-9a-fA-F\s]/g, " ");
+    var toks = s.split(/\s+/), bytes = [], shown = [];
+    for (i = 0; i < toks.length; i++) {
+        for (j = 0; j < toks[i].length; j += 2) {
+            v = parseInt(toks[i].substr(j, 2), 16);
+            if (isNaN(v)) continue;
+            bytes.push(v); shown.push(hx(v));
+        }
+    }
+    if (bytes.length === 0) { status("No valid hex bytes"); return; }
+    outlet(0, ["text"].concat(shown));
+    if (bytes[0] !== 240 || bytes[bytes.length - 1] !== 247) { status("A request must start with F0 and end with F7"); return; }
+    if (sending) { status("Busy sending"); return; }
+    startSend([bytes], "Request sent (" + bytes.length + " bytes) - the reply will be added to the cache");
+}
+
+// ------------------------------------------------------------------ Data window (grid)
+// column 0 = offset (hex), columns 1..16 = bytes; a header row before each message
+// marks bytes that belong to real words (runs of readable text with letters); "@" (40h) is filler
+function textMask(m) {
+    var mask = [], i, j, start = -1, run, kt = knownText(m);
+    if (kt) {
+        for (i = 0; i < kt.length; i++) for (j = kt[i].s; j < kt[i].s + kt[i].n; j++) mask[j] = true;
+        return mask;
+    }
+    for (i = 0; i <= m.length; i++) {
+        var c = i < m.length ? m[i] : 0;
+        var ok = i > 0 && i < m.length - 1 && c >= 0x20 && c <= 0x7E && c !== 0x40;
+        if (ok && start < 0) start = i;
+        if (!ok && start >= 0) {
+            run = "";
+            for (j = start; j < i; j++) run += String.fromCharCode(m[j]);
+            if (score(run.replace(/^\s+|\s+$/g, "")) > 0) for (j = start; j < i; j++) mask[j] = true;
+            start = -1;
+        }
+    }
+    return mask;
+}
+
+var rowInfo = [];                               // grid row -> {m: message index, k: first byte, head: true for header rows}
+
+// ------------------------------------------------------------------ compare
+// Every message is compared with the nearest earlier message of the same kind (same length and
+// same maker / type / model bytes). Bytes that differ are shown red in the Data window, so you
+// can dump a sound, turn one knob, dump again and see which bytes belong to that knob.
+function sameKind(a, b) {
+    if (a.length !== b.length) return false;
+    for (var q = 1; q < 6 && q < a.length; q++) if (a[q] !== b[q]) return false;
+    return true;
+}
+function refOf(i) {                             // index of the message #i is compared with, or -1
+    for (var j = i - 1; j >= 0; j--) if (sameKind(cache[j], cache[i])) return j;
+    return -1;
+}
+function diffOf(i) {                            // {ref, pos: [offsets that differ], changed: []} or null
+    var ref = refOf(i), d, q;
+    if (ref < 0) return null;
+    d = { ref: ref, pos: [], changed: [] };
+    for (q = 0; q < cache[i].length; q++) if (cache[i][q] !== cache[ref][q]) { d.pos.push(q); d.changed[q] = true; }
+    return d;
+}
+function diffText(i, d, max) {                  // "#2: 3 bytes differ from #1: 0021 0045 00A4"
+    var list = [], q, n = d.pos.length;
+    for (q = 0; q < n && q < max; q++) list.push(off4(d.pos[q]));
+    return "#" + (i + 1) + ": " + (n === 0 ? "same as #" + (d.ref + 1) :
+        n + (n === 1 ? " byte differs" : " bytes differ") + " from #" + (d.ref + 1) + ": " + list.join(" ") + (n > max ? " ..." : ""));
+}
+
+function msgInfo(m, i) {                        // what to colour and label in one message (i: its index, for compare)
+    var mask = textMask(m), fl = fields(m), known = [], labels = {}, x, y, row;
+    for (x = 0; x < fl.length; x++) {
+        for (y = fl[x].i; y < fl[x].i + fl[x].n; y++) known[y] = true;
+        row = Math.floor(fl[x].i / 16);
+        labels[row] = (labels[row] ? labels[row] + "  " : "") + fl[x].label;
+    }
+    var d = i === undefined ? null : diffOf(i);
+    return { mask: mask, known: known, labels: labels, diff: d, changed: d ? d.changed : [] };
+}
+
+function renderHead(i, r, info) {
+    var m = cache[i], d = info ? info.diff : null;
+    outlet(1, ["set", 0, r, "#" + (i + 1)]);
+    outlet(1, ["set", 1, r, String(m.length)]);
+    outlet(1, ["set", 2, r, "bytes"]);
+    // compare summary in the label column: "26 bytes differ from #1" (red) or "same as #1"
+    outlet(1, ["set", 17, r, !d ? "" : d.pos.length === 0 ? "same as #" + (d.ref + 1) :
+        d.pos.length + (d.pos.length === 1 ? " byte differs" : " bytes differ") + " from #" + (d.ref + 1)]);
+    outlet(1, ["cell", 17, r, "frgb", d && d.pos.length ? 200 : 0, 0, 0]);
+}
+
+function renderRow(i, k, r, info) {
+    var m = cache[i], j, txt = "", col;
+    outlet(1, ["set", 0, r, ("000" + k.toString(16).toUpperCase()).slice(-4)]);
+    for (j = k; j < k + 16; j++) {
+        col = 1 + j - k;
+        if (j >= m.length) { outlet(1, ["set", col, r, ""]); continue; }
+        outlet(1, ["set", col, r, hx(m[j])]);
+        if (info.changed[j]) { outlet(1, ["cell", col, r, "frgb", 220, 0, 0]); txt += info.mask[j] ? String.fromCharCode(m[j]) : " "; }
+        else if (info.known[j]) { outlet(1, ["cell", col, r, "frgb", 0, 140, 60]); txt += " "; }
+        else if (info.mask[j]) { outlet(1, ["cell", col, r, "frgb", 0, 70, 230]); txt += String.fromCharCode(m[j]); }
+        else { outlet(1, ["cell", col, r, "frgb", 0, 0, 0]); txt += " "; }
+    }
+    txt = txt.replace(/^\s+|\s+$/g, "");
+    if (info.labels[k / 16]) txt = info.labels[k / 16] + (txt ? "  " + txt : "");
+    outlet(1, ["set", 17, r, txt]);
+}
+
+function data() {
+    // columns: 0 = offset, 1-16 = the 16 bytes (green = known header, blue = name,
+    // red = differs from the earlier message it is compared with), 17 = labels and text
+    var rows = 0, i, k, r = 0, info;
+    for (i = 0; i < cache.length; i++) rows += 1 + Math.ceil(cache[i].length / 16);
+    outlet(1, "open");
+    outlet(1, ["title", "SysEx Data"]);           // bytes may have moved: clear the old readout
+    outlet(1, "cols", 18);
+    outlet(1, "rows", Math.max(rows, 1));
+    outlet(1, "colwidth", 30);
+    outlet(1, "col", 0, "width", 44);
+    outlet(1, "col", 17, "width", 300);
+    outlet(1, "rowheight", 18);
+    outlet(1, "selmode", 5);                    // 5 = inline edit: double-click a cell to type in it
+    outlet(1, "clear", "all");
+    rowInfo = [];
+    if (cache.length === 0) outlet(1, ["set", 0, 0, "empty"]);
+    for (i = 0; i < cache.length; i++) {
+        info = msgInfo(cache[i], i);
+        rowInfo[r] = { m: i, head: true };
+        renderHead(i, r++, info);
+        if (info.diff) { post("SysEx Compare " + diffText(i, info.diff, 100000) + "\n"); }
+        for (k = 0; k < cache[i].length; k += 16, r++) { rowInfo[r] = { m: i, k: k }; renderRow(i, k, r, info); }
+    }
+    post("SysEx Data: " + cache.length + " msgs, " + rows + " rows sent to the grid\n");
+}
+
+function redrawMsg(i) {                         // redraw one message's rows in place (keeps the scroll position)
+    var r, k, info = {};                         // also redraws later messages compared with it (their red bytes change)
+    for (k = i; k < cache.length; k++) if (k === i || sameKind(cache[k], cache[i])) info[k] = msgInfo(cache[k], k);
+    for (r = 0; r < rowInfo.length; r++) {
+        if (!rowInfo[r] || !info[rowInfo[r].m]) continue;
+        k = rowInfo[r].m;
+        if (rowInfo[r].head) renderHead(k, r, info[k]); else renderRow(k, rowInfo[r].k, r, info[k]);
+    }
+    lastMsg = cache[i]; lastIn = ""; refresh();
+}
+
+// ------------------------------------------------------------------ editing in the Data window
+function fixChecksum(m) {                       // Roland DT1: checksum = 128 - (sum of address + data) mod 128
+    if (m[1] === 0x41 && m[4] === 0x12 && m.length > 8) {
+        var sum = 0, i;
+        for (i = 5; i < m.length - 2; i++) sum += m[i];
+        m[m.length - 2] = (128 - (sum % 128)) % 128;
+        return true;
+    }
+    return false;
+}
+
+function edit() {                               // from the grid: col row value...
+    var a = arrayfromargs(arguments), col = a[0], r = a[1], val = a.slice(2).join(" ");
+    var ri = rowInfo[r];
+    if (!ri) return;
+    var m = cache[ri.m];
+    if (!ri.head && col === 17) { editText(ri.m, ri.k, val); return; }
+    if (ri.head || col < 1 || col > 16) { redrawMsg(ri.m); return; }
+    var pos = ri.k + col - 1;
+    if (pos >= m.length) return;
+    var cmd = String(val).replace(/^\s+|\s+$/g, "").match(/^(ins|del)\b\s*(.*)$/i);
+    if (cmd) { if (cmd[1].toLowerCase() === "ins") insertBytes(ri.m, pos, cmd[2]); else deleteBytes(ri.m, pos, cmd[2]); return; }
+    var s = String(val).replace(/^0x/i, "").replace(/\s/g, "");
+    var v = parseInt(s, 16);
+    if (s === "" || isNaN(v)) { redrawMsg(ri.m); return; }
+    if (v === m[pos]) { showByte(m, pos, ri.m); return; }             // just a click: show the byte in all formats
+    if (pos === 0 || pos === m.length - 1) { status("F0 and F7 cannot be changed"); redrawMsg(ri.m); return; }
+    if (v < 0 || v > 0x7F) { status("A data byte must be 00 to 7F"); redrawMsg(ri.m); return; }
+    m[pos] = v;
+    fixChecksum(m);
+    edited = true;
+    redrawMsg(ri.m);
+}
+
+function isDT1(m) { return m[1] === 0x41 && m[4] === 0x12 && m.length > 8; }   // same test as fixChecksum
+function off4(p) { return ("000" + p.toString(16).toUpperCase()).slice(-4); }
+
+// the selected byte in hex, decimal and ASCII: in the Data window's title bar (and on the status line)
+function showByte(m, pos, i) {
+    var t = readout(m, pos), d = i === undefined ? null : diffOf(i);
+    if (d && d.changed[pos]) t += "   (#" + (d.ref + 1) + ": " + hx(cache[d.ref][pos]) + "h = " + cache[d.ref][pos] + ")";
+    outlet(1, ["title", "SysEx Data  -  " + t]);
+    status(t);
+}
+
+// the selected byte in hex, decimal and ASCII
+function readout(m, pos) {
+    var b = m[pos];
+    var asc = b >= 0x20 && b <= 0x7E ? "  '" + String.fromCharCode(b) + "'" : "";
+    return "Byte " + off4(pos) + ":  " + hx(b) + "h  =  " + b + " dec" + asc;
+}
+
+// Data window: type  ins 41 10  into a byte to insert bytes before it,  del  (or  del 4)  to delete it (and the next ones)
+function insertBytes(i, pos, text) {
+    var m = cache[i], toks = String(text).split(/[\s,]+/), bytes = [], q, v;
+    for (q = 0; q < toks.length; q++) {
+        if (toks[q] === "") continue;
+        if (!/^[0-9a-fA-F]{1,2}$/.test(toks[q])) { status("ins: '" + toks[q] + "' is not a hex byte"); redrawMsg(i); return; }
+        v = parseInt(toks[q], 16);
+        if (v > 0x7F) { status("ins: data bytes must be 00 to 7F (" + hx(v) + " is not)"); redrawMsg(i); return; }
+        bytes.push(v);
+    }
+    if (bytes.length === 0) bytes = [0];                           // plain "ins" inserts one 00
+    if (pos === 0) { status("Nothing can go before F0"); redrawMsg(i); return; }
+    if (isDT1(m) && pos === m.length - 1) pos = m.length - 2;     // Roland: new data goes before the checksum
+    cache[i] = m.slice(0, pos).concat(bytes, m.slice(pos));
+    var ck = fixChecksum(cache[i]) ? " - Roland checksum updated" : "";
+    edited = true; lastMsg = cache[i]; lastIn = ""; data(); refresh();                       // refresh: the byte count changed
+    status("Inserted " + bytes.length + " byte" + (bytes.length > 1 ? "s" : "") + " at " + off4(pos) + " - now " + cache[i].length + " bytes" + ck);
+}
+
+function deleteBytes(i, pos, text) {
+    var m = cache[i], n = String(text).replace(/\s/g, "") === "" ? 1 : parseInt(text, 10);
+    if (isNaN(n) || n < 1) { status("del: type  del  or  del 4  (how many bytes)"); redrawMsg(i); return; }
+    if (pos === 0 || pos >= m.length - 1) { status("F0 and F7 cannot be deleted"); redrawMsg(i); return; }
+    var end = isDT1(m) ? m.length - 2 : m.length - 1;           // never the F7, nor the Roland checksum
+    if (pos >= end) { status("The Roland checksum cannot be deleted - it is recalculated"); redrawMsg(i); return; }
+    n = Math.min(n, end - pos);
+    var gone = m.slice(pos, pos + n);
+    cache[i] = m.slice(0, pos).concat(m.slice(pos + n));
+    var ck = fixChecksum(cache[i]) ? " - Roland checksum updated" : "";
+    edited = true; lastMsg = cache[i]; lastIn = ""; data(); refresh();                       // refresh: the byte count changed
+    status("Deleted " + n + " byte" + (n > 1 ? "s" : "") + " at " + off4(pos) + " (" + head(gone, 6) + ") - now " + cache[i].length + " bytes" + ck);
+}
+
+function editText(i, k, val) {                  // typed into the text column of a data row
+    var m = cache[i], info = msgInfo(m), j, targets = [], row = "";
+    for (j = k; j < k + 16 && j < m.length; j++) row += info.mask[j] ? String.fromCharCode(m[j]) : " ";
+    var shown = row.replace(/^\s+|\s+$/g, ""), fi = row.search(/\S/);
+    if (fi < 0) {
+        var typed = String(val), lb = info.labels[k / 16];
+        if (lb && typed.indexOf(lb) === 0) typed = typed.substr(lb.length);
+        if (typed.replace(/\s/g, "") === "") return;                 // just a click on an empty cell
+        status("This row has no name letters - change its bytes instead"); redrawMsg(i); return;
+    }
+    for (j = k + fi; j < k + 16 && j < m.length - 1 && info.mask[j]; j++) targets.push(j);
+    var t = String(val), lab = info.labels[k / 16];
+    if (lab && t.indexOf(lab) === 0) t = t.substr(lab.length);
+    t = t.replace(/^\s+/, "").replace(/[^\x20-\x7E]/g, "").replace(/@/g, "");
+    if (t.replace(/\s+$/, "") === shown) return;                    // nothing changed
+    for (j = 0; j < targets.length; j++) m[targets[j]] = j < t.length ? t.charCodeAt(j) : 0x20;
+    fixChecksum(m);
+    edited = true;
+    redrawMsg(i);
+}
+
+// ------------------------------------------------------------------ files
+// Save format, chosen with the syx | mid | txt selector next to Save (stored with the Live set).
+// A file name typed with its own .syx / .mid / .txt ending wins over the selector.
+var SAVE_FORMATS = ["syx", "mid", "txt"], saveFormat = "syx";
+function saveformat(v) { saveFormat = SAVE_FORMATS[Math.max(0, Math.min(2, Math.round(v)))]; }
+
+function savereq() {
+    if (cache.length === 0) { status("Nothing to save - the cache is empty"); return; }
+    // Max's savedialog treats this as a file type it doesn't know, so the dialog lists "All Files (*.*)"
+    // instead of its text types. (It does not fill in the name; Max offers no way to filter .syx/.mid/.txt.)
+    outlet(0, ["dialog", "symbol", saveName()]);
+}
+
+function saveName() {                            // "Big Bass.syx" (one sound) or "SysEx dump 12 msgs.syx"
+    var nm = cache.length === 1 ? findName(cache[0]) : "";
+    nm = nm.replace(/[\\\/:*?"<>|]/g, "").replace(/^[\s.]+|[\s.]+$/g, "");
+    return (nm || "SysEx dump" + (cache.length > 1 ? " " + cache.length + " msgs" : "")) + "." + saveFormat;
+}
+
+// write msgs to path p in the format of its ending (.mid / .txt / else .syx); returns "" or an error text
+function writeMsgs(p, msgs) {
+    var asMid = /\.midi?$/i.test(p), asTxt = /\.txt$/i.test(p);
+    var flat = asMid ? smfBytes(msgs) : asTxt ? txtBytes(msgs) : [], i, j;
+    if (!asMid && !asTxt) for (i = 0; i < msgs.length; i++) for (j = 0; j < msgs[i].length; j++) flat.push(msgs[i][j]);
+    var f = new File(p, "write");
+    if (!f.isopen) f = new File(p, "readwrite");
+    if (!f.isopen) f = new File(p, "write", "TEXT");
+    if (!f.isopen) { post("SysEx: cannot write " + p + "\n"); return "cannot write " + base(p); }
+    f.position = 0;
+    for (i = 0; i < flat.length; i += 4096) f.writebytes(flat.slice(i, i + 4096));
+    f.eof = flat.length;
+    f.close();
+    var chk = new File(p, "read"), size = chk.isopen ? chk.eof : -1;
+    if (chk.isopen) chk.close();
+    return size === flat.length ? "" : "wrote " + size + " of " + flat.length + " bytes to " + base(p);
+}
+
+function dirOf(p) { var k = p.lastIndexOf("/"); return k >= 0 ? p.substring(0, k + 1) : ""; }
+
+function save() {
+    var p = norm(arrayfromargs(arguments).join(" "));
+    if (p === "") return;
+    // the ending typed in the dialog decides the format; no ending = the syx | mid | txt selector
+    if (!/\.(syx|midi?|txt)$/i.test(p)) p += "." + saveFormat;
+    var err = writeMsgs(p, cache);
+    if (err) { status("Save FAILED - " + err); return; }
+    edited = false; folder = dirOf(p); storeLater(); refresh();
+    status("Saved " + base(p));                                       // file name only: a full path does not fit
+    if (autoPending) { autoPending = false; status("Saved " + base(p) + " - Auto Save now uses this folder"); }
+}
+
+function load() {
+    var p = norm(arrayfromargs(arguments).join(" "));
+    if (p === "") return;
+    var f = new File(p, "read");
+    if (!f.isopen) { status("Cannot open " + base(p)); return; }
+    var arr = [], part, n;
+    while (f.position < f.eof) {
+        n = Math.min(4096, f.eof - f.position);
+        part = f.readbytes(n);
+        if (!part || part.length === 0) break;
+        for (n = 0; n < part.length; n++) arr.push(part[n]);
+    }
+    f.close();
+    var msgs = isSmf(arr) ? smfSysex(arr) : isTxt(arr) ? txtSysex(arr) : splitMsgs(arr);
+    if (msgs.length === 0) { status("No SysEx found in " + base(p)); return; }
+    cache = msgs; lastMsg = msgs[msgs.length - 1]; lastIn = ""; edited = false; folder = dirOf(p);
+    refresh();
+    status("Loaded " + msgs.length + " msgs from " + base(p) + " - press Send to restore");
+}
+
+// ------------------------------------------------------------------ Standard MIDI Files (.mid)
+// Save: format 0, one track, 120 bpm, 96 ticks per quarter; each SysEx is an F0 event, spaced by the
+// same pause Send uses. Load: every F0 event (and F7 continuation packets) of every track.
+var SMF_PPQ = 96, SMF_MS_PER_TICK = 500 / SMF_PPQ;            // 120 bpm: a quarter = 500 ms
+
+function varLen(n) {                            // MIDI file variable-length number
+    var out = [n & 0x7F];
+    while ((n >>= 7) > 0) out.unshift((n & 0x7F) | 0x80);
+    return out;
+}
+function be(n, bytes) { var out = [], i; for (i = bytes - 1; i >= 0; i--) out.push((n >>> (8 * i)) & 255); return out; }
+
+function smfBytes(msgs) {
+    var trk = [0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20], i, j, delta = 0, m;   // tempo 500000 us = 120 bpm
+    for (i = 0; i < msgs.length; i++) {
+        m = msgs[i];
+        trk = trk.concat(varLen(delta), [0xF0], varLen(m.length - 1));
+        for (j = 1; j < m.length; j++) trk.push(m[j]);              // data after F0, F7 included
+        delta = Math.ceil(gapAfter(m) / SMF_MS_PER_TICK);
+    }
+    trk = trk.concat(varLen(delta), [0xFF, 0x2F, 0x00]);         // end of track
+    return [0x4D, 0x54, 0x68, 0x64].concat(be(6, 4), be(0, 2), be(1, 2), be(SMF_PPQ, 2),
+        [0x4D, 0x54, 0x72, 0x6B], be(trk.length, 4), trk);
+}
+
+function isSmf(a) { return a.length > 14 && a[0] === 0x4D && a[1] === 0x54 && a[2] === 0x68 && a[3] === 0x64; }
+
+function smfSysex(a) {
+    var msgs = [], p = 8 + ((a[4] << 24) | (a[5] << 16) | (a[6] << 8) | a[7]), end, run, st, len, n, cur = null, k;
+    function rdVar() { var v = 0, c; do { c = a[p++]; v = (v << 7) | (c & 0x7F); } while (c & 0x80 && p < end); return v; }
+    while (p + 8 <= a.length) {
+        len = (a[p + 4] << 24) | (a[p + 5] << 16) | (a[p + 6] << 8) | a[p + 7];
+        var isTrk = a[p] === 0x4D && a[p + 1] === 0x54 && a[p + 2] === 0x72 && a[p + 3] === 0x6B;
+        p += 8; end = Math.min(p + len, a.length);
+        if (!isTrk) { p = end; continue; }
+        run = 0;
+        while (p < end) {
+            rdVar();                                               // delta time
+            st = a[p];
+            if (st & 0x80) p++; else st = run;                     // running status
+            if (st === 0xFF) { p++; n = rdVar(); p += n; continue; }               // meta event
+            if (st === 0xF0 || st === 0xF7) {                      // SysEx, or a continuation packet
+                n = rdVar();
+                if (st === 0xF0) cur = [0xF0];
+                if (cur) for (k = 0; k < n && p + k < end; k++) cur.push(a[p + k]);
+                p += n;
+                if (cur && cur[cur.length - 1] === 0xF7) { msgs.push(cur); cur = null; }
+                continue;
+            }
+            if (st < 0x80) break;                                  // broken track
+            run = st;
+            p += dataLen(st);
+        }
+        p = end;
+    }
+    return msgs;
+}
+
+// ------------------------------------------------------------------ hex text files (.txt)
+// Save: a comment line per message (# ...), then its bytes, 16 per line. Load: any text with hex bytes
+// (F0, 0xF0, F0h, commas, no spaces); lines or rest of line after # ; or // are comments.
+function txtBytes(msgs) {
+    var lines = ["# SysEx Dump Send " + VERSION + " - " + msgs.length + (msgs.length === 1 ? " message" : " messages")], i, k, row, j, out = [], t;
+    for (i = 0; i < msgs.length; i++) {
+        lines.push("", "# #" + (i + 1) + "  " + identify(msgs[i]));
+        for (k = 0; k < msgs[i].length; k += 16) {
+            row = [];
+            for (j = k; j < k + 16 && j < msgs[i].length; j++) row.push(hx(msgs[i][j]));
+            lines.push(row.join(" "));
+        }
+    }
+    t = lines.join("\r\n") + "\r\n";
+    for (i = 0; i < t.length; i++) out.push(t.charCodeAt(i) & 0x7F);
+    return out;
+}
+
+function isTxt(a) {                             // only printable text and line breaks, and no raw F0
+    var i, n = Math.min(a.length, 4096);
+    if (n === 0) return false;
+    for (i = 0; i < n; i++) if (!(a[i] === 9 || a[i] === 10 || a[i] === 13 || (a[i] >= 32 && a[i] < 127))) return false;
+    return true;
+}
+
+function txtSysex(a) {
+    var t = "", i, toks, bytes = [], tok, j, v;
+    for (i = 0; i < a.length; i++) t += String.fromCharCode(a[i]);
+    t = t.replace(/(#|;|\/\/)[^\n]*/g, " ");                     // comments
+    toks = t.split(/[\s,]+/);
+    for (i = 0; i < toks.length; i++) {
+        tok = toks[i].replace(/^0x/i, "").replace(/h$/i, "");
+        if (!/^[0-9a-fA-F]+$/.test(tok)) continue;
+        if (tok.length % 2) tok = "0" + tok;
+        for (j = 0; j < tok.length; j += 2) { v = parseInt(tok.substr(j, 2), 16); bytes.push(v); }
+    }
+    return splitMsgs(bytes);
+}
+
+// ------------------------------------------------------------------ kept in the Live set
+// The cache (and the Auto Save folder) is sent to [pattr sysexcache], a hidden data parameter that
+// Live saves with the set. When the set opens, the pattr sends it back here as "restore ...".
+// Format: sx1 <folder or -> <one hex string per message>
+var storeDirty = false, storedKey = "", folder = "", emptyOk = false;   // emptyOk: Clear was pressed
+function storeLater() { storeDirty = true; }
+
+function storeList() {
+    var out = ["sx1", folder || "-"], i, j, h;
+    for (i = 0; i < cache.length; i++) {
+        h = "";
+        for (j = 0; j < cache[i].length; j++) h += hx(cache[i][j]);
+        out.push(h);
+    }
+    return out;
+}
+
+function store() {
+    storeDirty = false;
+    // an empty cache is stored only after Clear: when a Live set opens the cache is empty until the
+    // pattr has sent back what was saved, and storing that empty cache would wipe the saved dumps
+    if (cache.length === 0 && !emptyOk) return;
+    var l = storeList(), key = l.join(" ");
+    if (key === storedKey) return;                                    // unchanged: don't touch the Live set
+    storedKey = key;
+    outlet(3, l);
+}
+
+function restore() {
+    var a = arrayfromargs(arguments), key = a.join(" "), msgs = [], i, j, h, m;
+    if (a[0] !== "sx1" || key === storedKey) return;                  // our own echo, or not our data
+    storedKey = key;
+    folder = a[1] && a[1] !== "-" ? String(a[1]) : "";
+    for (i = 2; i < a.length; i++) {
+        h = String(a[i]); m = [];
+        for (j = 0; j + 1 < h.length; j += 2) m.push(parseInt(h.substr(j, 2), 16));
+        if (m.length > 1 && m[0] === 0xF0 && m[m.length - 1] === 0xF7) msgs.push(m);
+    }
+    if (msgs.length === 0) return;
+    cache = msgs; lastMsg = msgs[msgs.length - 1]; lastIn = ""; edited = false;
+    refresh(); storeDirty = false;
+    status("Restored " + msgs.length + (msgs.length === 1 ? " msg" : " msgs") + " from the Live set - press Send to recall the synth");
+}
+
+// ------------------------------------------------------------------ Auto Save
+// With the Auto Save box ticked, every completely received dump is written straight away to the
+// folder of the last Save / Load, named after the sound and the time, in the syx | mid | txt format.
+var autoSave = false, autoPending = false;
+
+function autosave(v) {
+    autoSave = !!v;
+    if (autoSave && !folder) status("Auto Save on - the first dump asks once for the folder");
+    else if (autoSave) status("Auto Save on - dumps go to " + folder.replace(/\/$/, "").replace(/^.*\//, "") + " as ." + saveFormat);
+}
+
+function stamp() {
+    var d = new Date(), z = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + z(d.getMonth() + 1) + "-" + z(d.getDate()) + " " + z(d.getHours()) + "-" + z(d.getMinutes()) + "-" + z(d.getSeconds());
+}
+
+function autoSaveDump(msgs) {                   // returns the end of the "Received ..." status text
+    if (!folder) { autoPending = true; savereq(); return " - choose a folder for Auto Save"; }
+    var nm = msgs.length === 1 ? findName(msgs[0]).replace(/[\\\/:*?"<>|]/g, "").replace(/^[\s.]+|[\s.]+$/g, "") : "";
+    var p = folder + (nm || "SysEx dump") + " " + stamp() + "." + saveFormat;
+    var err = writeMsgs(p, msgs);
+    return err ? " - Auto Save FAILED: " + err : " - auto-saved " + base(p);
+}
+
+function clear() {
+    cache = []; lastMsg = null; lastIn = ""; edited = false; emptyOk = true;
+    refresh();
+    status("Cache cleared - listening");
+}
+
+// in: autosave 0/1, restore <stored list> (from the pattr when the Live set opens)
+function anything() { status("Engine got unknown message: " + messagename); }
+
+function notifydeleted() { tick.cancel(); sendTask.cancel(); }
