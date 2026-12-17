@@ -54,12 +54,19 @@ Use it to see what a synth's knobs or a software editor send: route the editor's
 - Then Save or Send.
 
 ## Compare (Data window)
-Each message is compared automatically with the nearest earlier message of the same kind (same length, maker, type and model). Bytes that differ are **red**, the header row says `2 bytes differ from #1`, and the Max console lists the offsets. Click a red byte to see the old value too: `Byte 0021:  55h  =  85 dec  'U'   (#1: 40h = 64)`.
+Each message is compared automatically with the nearest earlier message of the same kind (same length, maker, type and model; for Roland messages also the same address, so packet 3 of one bulk dump is compared with packet 3 of the earlier dump). Bytes that differ are **red**, the header row says `2 bytes differ from #1`, and the Max console lists the offsets. Click a red byte to see the old value too: `Byte 0021:  55h  =  85 dec  'U'   (#1: 40h = 64)`.
 
 To find which bytes belong to a knob: dump the sound, turn **one** knob on the synth, dump again, open Data.
 
 ## Decoded formats
 - **Novation** `00 20 29`: type `01` Synth, model `42` Xio / `41` K-Station, channel (`7F` = All), message type (`00` = Current Sound), bank/program. Xio sounds (270 bytes) have two 16-character text fields: the name at `00A4` and "K-STATION PROG" at `00CD`.
-- **Roland** `41`: device (`10` = 17), model (`16` = D-110/MT-32 family), command (`12` DT1, `11` RQ1).
+- **Roland** `41`: device (`10` = 17), model, command: `11` RQ1, `12` DT1, and the handshake commands `40` WSD, `41` RQD, `42` DAT, `43` ACK, `45` EOD, `4E` ERR, `4F` RJC.
+- **Roland D-10 / D-110 / MT-32** (model `16`), from the address map in the D-10 MIDI Implementation:
+  - The decoded line names the area of the start address, e.g. `Tone Memory #5 (08 08 00)`, `Timbre Memory #12`, `Patch Memory #3`, `Rhythm Setup #7`, `Rhythm Pattern P-52`, `Timbre Temp part 2`, `System Area`.
+  - Tone names (10 characters) and patch names (16 characters) are shown in blue and can be edited as text.
+  - In the Data window a row is labelled where a new tone, timbre or patch starts, also inside a bulk-dump packet.
+  - Clicking a byte shows its area and offset: `addr 08 08 0A  Tone Memory #5, offset 0A`.
+  - The D-110 has no Patch Memory, Rhythm Patterns or Rhythm Track; those labels just never appear with a D-110 dump.
+  - Dump from the synth with the **one-way** bulk dump. In handshake mode the synth waits for an ACK after its first message, which this device doesn't send.
 - **Yamaha** `43`, **Korg** `42`: channel; Korg model.
 - **Universal** `7E`/`7F`: device, Identity Reply.

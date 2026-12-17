@@ -85,18 +85,74 @@ var MAKERS3 = { "00 20 29": "Novation", "00 20 32": "Behringer", "00 20 33": "Ac
     "00 20 6B": "Arturia", "00 00 0E": "Alesis", "00 01 05": "M-Audio", "00 21 09": "Native Instruments" };
 var NOVATION_TYPE = { 0x01: "Synth" };
 var NOVATION_MODEL = { 0x41: "K-Station", 0x42: "Xio" };
-var ROLAND_CMD = { 0x11: "RQ1 Request", 0x12: "DT1 Data", 0x40: "WSD", 0x41: "RQD", 0x42: "DAT" };
+var ROLAND_CMD = { 0x11: "RQ1 Request", 0x12: "DT1 Data", 0x40: "WSD Want to send", 0x41: "RQD Request", 0x42: "DAT Data",
+    0x43: "ACK Acknowledge", 0x45: "EOD End of data", 0x4E: "ERR Error", 0x4F: "RJC Rejection" };
+var D10 = "D-10/D-110/MT-32";
+
+// Roland D-10 family (model 16) parameter address map, from the D-10 MIDI Implementation (1987), section 6.
+// [address (7-bit hex: hi, mid, lo), records, record step, name, kind]  kind: tone / patch = has a name field
+var D10_MAP = [
+    [0x00, 0x00, 0x00, 1, 0, "Timbre Temp (basic ch)"],
+    [0x01, 0x00, 0x00, 85, 4, "Rhythm Setup Temp note", "note"],
+    [0x02, 0x00, 0x00, 1, 0, "Tone Temp (basic ch)", "tone"],
+    [0x03, 0x00, 0x00, 9, 16, "Timbre Temp part", "part"],
+    [0x03, 0x01, 0x10, 85, 4, "Rhythm Setup Temp note", "note"],
+    [0x03, 0x04, 0x00, 1, 0, "Patch Temp", "patch"],
+    [0x04, 0x00, 0x00, 8, 246, "Tone Temp part", "tone"],
+    [0x05, 0x00, 0x00, 128, 8, "Timbre Memory #"],
+    [0x07, 0x00, 0x00, 128, 38, "Patch Memory #", "patch"],
+    [0x08, 0x00, 0x00, 64, 256, "Tone Memory #", "tone"],
+    [0x09, 0x00, 0x00, 85, 4, "Rhythm Setup #"],
+    [0x0A, 0x00, 0x00, 32, 588, "Rhythm Pattern P-", "pattern"],
+    [0x0C, 0x00, 0x00, 1, 0, "Rhythm Track"],
+    [0x10, 0x00, 0x00, 1, 0, "System Area"],
+    [0x20, 0x00, 0x00, 1, 0, "Display"],
+    [0x40, 0x00, 0x00, 1, 0, "Write Request"]
+];
+function a7(h, m, l) { return h * 16384 + m * 128 + l; }
+function addr3(a) { return hx((a >> 14) & 0x7F) + " " + hx((a >> 7) & 0x7F) + " " + hx(a & 0x7F); }
+function off7(n) { return n > 0x7F ? hx(n >> 7) + " " + hx(n & 0x7F) : hx(n); }
+
+// where an address lies: {name: "Tone Memory #5", key, off, nameChar} or null
+function d10Area(a) {
+    var e = null, q, st, idx, num, nm;
+    for (q = 0; q < D10_MAP.length; q++) { st = a7(D10_MAP[q][0], D10_MAP[q][1], D10_MAP[q][2]); if (st <= a) e = D10_MAP[q]; }
+    if (!e) return null;
+    st = a7(e[0], e[1], e[2]);
+    idx = e[4] ? Math.floor((a - st) / e[4]) : 0;
+    if (idx >= e[3]) return { name: e[5].replace(/ ?#$| note$| part$| P-$/, ""), key: e[5] + "+", off: a - st, nameChar: false };
+    num = e[6] === "note" ? String(24 + idx) : e[6] === "pattern" ? (5 + Math.floor(idx / 8)) + "" + (1 + idx % 8) :
+          e[6] === "part" ? (idx === 8 ? "R" : String(idx + 1)) : e[3] > 1 ? String(idx + 1) : "";
+    nm = e[5] + (e[5].charAt(e[5].length - 1) === "#" || e[5].charAt(e[5].length - 1) === "-" ? "" : num ? " " : "") + num;
+    var off = a - st - idx * e[4];
+    return { name: nm, key: e[5] + idx, off: off,
+             nameChar: (e[6] === "tone" && off < 10) || (e[6] === "patch" && off >= 0x14 && off < 0x24) };
+}
+function isD10(m) { return m && m.length > 10 && m[1] === 0x41 && m[3] === 0x16; }
+function hasAddr(m) { return m && m.length > 8 && m[1] === 0x41 && (m[4] === 0x11 || m[4] === 0x12 || m[4] === 0x40 || m[4] === 0x41 || m[4] === 0x42); }
+function isD10Data(m) { return isD10(m) && (m[4] === 0x12 || m[4] === 0x42); }    // DT1 / DAT: F0 41 dev 16 cmd a a a data... sum F7
 
 // fixed text fields for models whose layout we know: [{s: first byte, n: length}], the first one is the name
 function knownText(m) {
     if (m.length === 270 && m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m[4] === 0x01 && m[5] === 0x42)
         return [{ s: 0xA4, n: 16 }, { s: 0xCD, n: 16 }];        // Xio sound: name, and "K-STATION PROG"
+    if (isD10Data(m)) {                                          // D-10 family: tone names (10) and patch names (16), from the address map
+        var runs = [], st = a7(m[5], m[6], m[7]), p, ar, last = null;
+        for (p = 8; p < m.length - 2; p++) {
+            ar = d10Area(st + p - 8);
+            if (!ar || !ar.nameChar) { last = null; continue; }
+            if (last && last.key === ar.key) last.n++;
+            else { last = { s: p, n: 1, key: ar.key }; runs.push(last); }
+        }
+        return runs;                                             // may be empty: then the map says there is no text here
+    }
     return null;
 }
 
 function findName(m) {
     var kt = knownText(m);
     if (kt) {
+        if (kt.length === 0) return "";
         var t = "", q;
         for (q = kt[0].s; q < kt[0].s + kt[0].n; q++) t += (m[q] >= 0x20 && m[q] <= 0x7E) ? String.fromCharCode(m[q]) : " ";
         return t.replace(/^\s+|\s+$/g, "");
@@ -147,8 +203,9 @@ function identify(m) {
         } else add("Sub-ID", hx(m[3]) + " " + hx(m[4]));
     } else if (m[1] === 0x41) {                                     // Roland: device, model, command
         add("Device " + (b + 1), hx(b));
-        add("Model" + (b2 === 0x16 ? " D-110/MT-32 Family" : ""), hx(b2));
+        add(b2 === 0x16 ? D10 : "Model", hx(b2));
         if (ROLAND_CMD[b3]) add(ROLAND_CMD[b3], hx(b3));
+        if (b2 === 0x16 && hasAddr(m)) { var ar = d10Area(a7(m[5], m[6], m[7])); if (ar) add(ar.name, addr3(a7(m[5], m[6], m[7]))); }
     } else if (m[1] === 0x43) {                                     // Yamaha: 0n/1n/2n = channel n+1
         add("Channel " + ((b & 0x0F) + 1), hx(b));
     } else if (m[1] === 0x42) {                                     // Korg: 3n = channel n+1, model, function
@@ -180,8 +237,9 @@ function fields(m) {
         add(3, 2, (m[3] === 0x06 && m[4] === 0x02) ? "Identity Reply" : "Sub-ID");
     } else if (m[1] === 0x41) {
         add(2, 1, "Device " + (m[2] + 1));
-        add(3, 1, m[3] === 0x16 ? "D-110/MT-32 Family" : "Model");
+        add(3, 1, m[3] === 0x16 ? D10 : "Model");
         if (ROLAND_CMD[m[4]]) add(4, 1, ROLAND_CMD[m[4]]);
+        if (hasAddr(m)) { var ar = m[3] === 0x16 ? d10Area(a7(m[5], m[6], m[7])) : null; add(5, 3, ar ? ar.name : "Address"); }
     } else if (m[1] === 0x43) {
         add(2, 1, "Channel " + ((m[2] & 0x0F) + 1));
     } else if (m[1] === 0x42) {
@@ -473,7 +531,8 @@ var rowInfo = [];                               // grid row -> {m: message index
 // can dump a sound, turn one knob, dump again and see which bytes belong to that knob.
 function sameKind(a, b) {
     if (a.length !== b.length) return false;
-    for (var q = 1; q < 6 && q < a.length; q++) if (a[q] !== b[q]) return false;
+    var n = hasAddr(a) ? 8 : 6;                                  // Roland: same address, so dump 1 is compared with dump 2
+    for (var q = 1; q < n && q < a.length; q++) if (a[q] !== b[q]) return false;
     return true;
 }
 function refOf(i) {                             // index of the message #i is compared with, or -1
@@ -500,6 +559,16 @@ function msgInfo(m, i) {                        // what to colour and label in o
         for (y = fl[x].i; y < fl[x].i + fl[x].n; y++) known[y] = true;
         row = Math.floor(fl[x].i / 16);
         labels[row] = (labels[row] ? labels[row] + "  " : "") + fl[x].label;
+    }
+    if (isD10Data(m)) {                                          // a new tone / timbre / patch starts in this row
+        var st = a7(m[5], m[6], m[7]), p, ar, seen = {};
+        for (p = 9; p < m.length - 2; p++) {
+            ar = d10Area(st + p - 8);
+            if (!ar || ar.off !== 0) continue;
+            row = Math.floor(p / 16);
+            labels[row] = labels[row] ? labels[row] + "  " + (seen[row] ? ar.name.replace(/^.*?(#|P-|note |part )/, "$1") : ar.name) : ar.name;
+            seen[row] = true;
+        }
     }
     var d = i === undefined ? null : diffOf(i);
     return { mask: mask, known: known, labels: labels, diff: d, changed: d ? d.changed : [] };
@@ -625,9 +694,9 @@ function readout(m, pos) {
 
 // Roland DT1: where a data byte lives in the synth's memory = start address + offset, counted in 7-bit steps (7F + 1 = 01 00)
 function rolandAddr(m, pos) {
-    if (!isDT1(m) || pos < 8 || pos > m.length - 3) return "";
-    var a = m[5] * 16384 + m[6] * 128 + m[7] + (pos - 8);
-    return "   addr " + hx((a >> 14) & 0x7F) + " " + hx((a >> 7) & 0x7F) + " " + hx(a & 0x7F);
+    if (!(isDT1(m) || isD10Data(m)) || pos < 8 || pos > m.length - 3) return "";
+    var a = a7(m[5], m[6], m[7]) + (pos - 8), ar = isD10(m) ? d10Area(a) : null;
+    return "   addr " + addr3(a) + (ar ? "  " + ar.name + ", offset " + off7(ar.off) : "");
 }
 
 // Data window: type  ins 41 10  into a byte to insert bytes before it,  del  (or  del 4)  to delete it (and the next ones)
