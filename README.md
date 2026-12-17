@@ -22,7 +22,7 @@ Version 1 is CF SysEx Recorder, the device this one was built from. Version 2.0.
 | Clear | Empties the cache |
 | Test | Sends the Identity Request `F0 7E 7F 06 01 F7` |
 
-Request box: type hex `F0 ... F7` and press Enter.
+Request box: type hex `F0 ... F7` and press Enter. For Roland RQ1 (`F0 41 dev model 11` + 3 address + 3 size bytes) you can leave out the checksum: the device adds it. A wrong RQ1 or DT1 checksum is corrected. The box then shows what was really sent, and the status line says so, e.g. `Request sent - Roland checksum added (05)`. Other messages (Novation, Identity Request, other makers) are sent exactly as typed.
 
 The device always listens: every SysEx message goes into the cache until Clear or Load.
 
@@ -46,6 +46,7 @@ Use it to see what a synth's knobs or a software editor send: route the editor's
 - Double-click the text on the right of a row (e.g. the name in row `00A0`), type new letters, press Enter.
 - After a change the Cache line shows `- edited` until you Save (or Load / Clear).
 - Click a byte to see it as hex, decimal and text in the Data window's title bar (and on the status line): `Byte 0008:  25h  =  37 dec  '%'`.
+- In a Roland DT1 message a data byte also shows its address in the synth's memory, counted in 7-bit steps (`7F` + 1 = `01 00`): `Byte 000A:  02h  =  2 dec   addr 04 01 00`.
 - **Insert bytes:** double-click a byte, type `ins 41 10` and press Enter. The bytes go in before it. A plain `ins` inserts one `00`.
 - **Delete bytes:** double-click a byte, type `del` (that byte) or `del 4` (it and the next 3) and press Enter.
 - `F0`/`F7` can't be changed or deleted, and nothing goes before `F0`. In Roland DT1 messages the checksum byte can't be deleted, and inserting just before `F7` puts the bytes before the checksum. The checksum is recalculated after every change.

@@ -412,10 +412,34 @@ function hex() {
         }
     }
     if (bytes.length === 0) { status("No hex bytes"); return; }
-    outlet(0, ["text"].concat(shown));
-    if (bytes[0] !== 240 || bytes[bytes.length - 1] !== 247) { status("A request starts with F0 and ends with F7"); return; }
+    if (bytes[0] !== 240 || bytes[bytes.length - 1] !== 247) { outlet(0, ["text"].concat(shown)); status("A request starts with F0 and ends with F7"); return; }
+    var note = rolandCk(bytes);
+    shown = [];
+    for (i = 0; i < bytes.length; i++) shown.push(hx(bytes[i]));
+    outlet(0, ["text"].concat(shown));                             // the box shows what is really sent
     if (sending) { status("Busy sending"); return; }
-    startSend([bytes], "Request sent");
+    startSend([bytes], "Request sent" + note);
+}
+
+// Roland RQ1 (11) / DT1 (12), D-110 layout F0 41 dev model cmd addr addr addr ...:
+// checksum = 128 - (sum of address + size/data) mod 128. Other messages are not touched.
+function rolandCk(b) {
+    if (b[1] !== 0x41 || (b[4] !== 0x11 && b[4] !== 0x12)) return "";
+    var n = b.length, sum = 0, i, ck, old;
+    if (b[4] === 0x11 && n === 12) {                               // RQ1 without checksum: add it
+        for (i = 5; i < 11; i++) sum += b[i];
+        ck = (128 - (sum % 128)) % 128;
+        b.splice(11, 0, ck);
+        return " - Roland checksum added (" + hx(ck) + ")";
+    }
+    if ((b[4] === 0x11 && n === 13) || (b[4] === 0x12 && n >= 11)) {   // checksum typed: correct it if wrong
+        for (i = 5; i < n - 2; i++) sum += b[i];
+        ck = (128 - (sum % 128)) % 128; old = b[n - 2];
+        if (old === ck) return "";
+        b[n - 2] = ck;
+        return " - Roland checksum corrected (" + hx(old) + " -> " + hx(ck) + ")";
+    }
+    return "";
 }
 
 // ------------------------------------------------------------------ Data window (grid)
@@ -596,7 +620,14 @@ function showByte(m, pos, i) {
 function readout(m, pos) {
     var b = m[pos];
     var asc = b >= 0x20 && b <= 0x7E ? "  '" + String.fromCharCode(b) + "'" : "";
-    return "Byte " + off4(pos) + ":  " + hx(b) + "h  =  " + b + " dec" + asc;
+    return "Byte " + off4(pos) + ":  " + hx(b) + "h  =  " + b + " dec" + asc + rolandAddr(m, pos);
+}
+
+// Roland DT1: where a data byte lives in the synth's memory = start address + offset, counted in 7-bit steps (7F + 1 = 01 00)
+function rolandAddr(m, pos) {
+    if (!isDT1(m) || pos < 8 || pos > m.length - 3) return "";
+    var a = m[5] * 16384 + m[6] * 128 + m[7] + (pos - 8);
+    return "   addr " + hx((a >> 14) & 0x7F) + " " + hx((a >> 7) & 0x7F) + " " + hx(a & 0x7F);
 }
 
 // Data window: type  ins 41 10  into a byte to insert bytes before it,  del  (or  del 4)  to delete it (and the next ones)
