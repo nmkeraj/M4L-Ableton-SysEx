@@ -84,7 +84,26 @@ var MAKERS1 = { 0x01: "Sequential", 0x04: "Moog", 0x06: "Lexicon", 0x07: "Kurzwe
 var MAKERS3 = { "00 20 29": "Novation", "00 20 32": "Behringer", "00 20 33": "Access", "00 20 3C": "Elektron",
     "00 20 6B": "Arturia", "00 00 0E": "Alesis", "00 01 05": "M-Audio", "00 21 09": "Native Instruments" };
 var NOVATION_TYPE = { 0x01: "Synth" };
-var NOVATION_MODEL = { 0x41: "K-Station", 0x42: "Xio" };
+var NOVATION_MODEL = { 0x41: "K-Station", 0x42: "X-Station/Xio" };
+
+// Novation KS series program (K-Station / X-Station / Xio, 270 bytes): parameter N is byte 000D + N.
+// Names from the X-Station Voice Editor by inteyes (github.com/inteyes/X-Station-Voice-Editor).
+var KS_PARAMS = ["Unison / Voice Type / Filter Type (packed)", "Unison Detune", "Individual Oscillator Random Detune", "Portamento Time", "Preglide Semitones", "Portamento Mode", "OSC 1,2,3 Octave / OSC 1>2 Sync (packed)", "OSC1 Semitone", "OSC1 Cent", "OSC1 Bendwheel Pitch Amount", "OSC1 LFO1 Pitch Amount", "OSC1 Mod Env Pitch Amount", "OSC1 Pulse Width Position", "OSC1 LFO2 Pulse Width Mod", "OSC1 Mod Env Pulse Width Mod", "OSC2 Semitone", "OSC2 Cent", "OSC2 Bendwheel Pitch Amount", "OSC2 LFO1 Pitch Amount", "OSC2 Mod Env Pitch Amount", "OSC2 Pulse Width Position", "OSC2 LFO2 Pulse Width Mod", "OSC2 Mod Env Pulse Width Mod", "OSC3 Semitone", "OSC3 Cent", "OSC3 Bendwheel Pitch Amount", "OSC3 LFO1 Pitch Amount", "OSC3 Mod Env Pitch Amount", "OSC3 Pulse Width Position", "OSC3 LFO2 Pulse Width Mod", "OSC3 Mod Env Pulse Width Mod", "OSC 1,2,3 Modwheel Direct Pitch Depth", "OSC 1,2,3 Aftertouch Direct Pitch Depth", "OSC 1,2,3 Breath Direct Pitch Depth", "OSC 1,2,3 Modwheel LFO1 Pitch Depth", "OSC 1,2,3 Aftertouch LFO1 Pitch Depth", "OSC 1,2,3 Breath LFO1 Pitch Depth", "OSC1 Level", "OSC2 Level", "OSC3 Level", "Noise Level", "OSC 1*2 Ringmod Level", "Audio Input Level", "Filter Overdrive", "Filter Resonance", "Filter Q Normalise", "Filter Frequency", "Filter Keyboard Tracking", "Filter Modwheel Direct Frequency Depth", "Filter Aftertouch Direct Frequency Depth", "Filter Breath Direct Frequency Depth", "Filter Frequency LFO2 Mod Depth", "Filter Frequency Mod Env Depth", "Filter Modwheel LFO2 Frequency Depth", "Filter Aftertouch LFO2 Frequency Depth", "Filter Breath LFO2 Frequency Depth", "OSC 2>3 FM Fixed Level", "OSC 2>3 FM Envelope Depth", "OSC 2>3 FM Envelope Velocity Depth", "OSC 2>3 FM Envelope Attack", "OSC 2>3 FM Envelope Decay", "Amplitude Envelope Velocity Depth", "Amplitude Envelope Attack", "Amplitude Envelope Decay", "Amplitude Envelope Sustain", "Amplitude Envelope Release", "Mod Envelope Velocity Depth", "Mod Envelope Attack", "Mod Envelope Decay", "Mod Envelope Sustain", "Mod Envelope Release", "Not Used", "Non-sync LFO1 Speed", "Sync LFO1 Speed", "LFO1 Delay", "Non-sync LFO2 Speed", "Sync LFO2 Speed", "LFO2 Delay", "LFO 1,2 Delay Mono Multi Mode (packed)", "LFO 1,2 Keysync / Lock / One-shot (packed)", "Envelope Mono Multi Modes (packed)", "Amplitude Modwheel Direct Depth", "Amplitude Aftertouch Direct Depth", "Amplitude Breath Direct Depth", "Arpeggiator/General Sync Rate", "Arpeggiator Sync Setting", "Arpeggiator Gate Time", "Arp Mode", "Arpeggiator Control (packed)", "Not Used", "Not Used", "Not Used", "EQ Level", "EQ Frequency", "Non-sync EQ Mod Rate", "Sync EQ Mod Rate", "EQ Mod Depth", "Distortion Level", "Modwheel Distortion", "Distortion Compensation", "Delay Send Level", "Modwheel Delay Send", "Non-sync Delay Time", "Sync Delay Time", "Delay Feedback", "Delay Stereo Width", "Delay Ratio", "Reverb Send Level", "Modwheel Reverb Send", "Reverb Decay", "Chorus Send Level", "Modwheel Chorus Send", "Non-sync Chorus Rate", "Sync Chorus Rate", "Chorus Feedback", "Chorus Mod Depth", "Chorus Mod Centre Point", "Pan Position", "Non-sync Pan Rate", "Sync Pan Rate", "Pan Mod Depth", "Effects Type Control (packed)", "Effects Global Sync Control (packed)", "Audio Input Control (packed)", "Not Used", "Voice Level To Output & Effects", "Effect Type Selector/Keyboard Octave (packed)", "OSC, Source, PW, LFO Selectors (packed)", "OSC1 Waveform", "OSC2 Waveform", "OSC3 Waveform", "LFO1 Waveform", "LFO2 Waveform", "LFO1 Unipolar", "LFO2 Unipolar", "LFO1 Keysync Start Phase", "LFO2 Keysync Start Phase", "LFO1 Sync Delay Time", "LFO2 Sync Delay Time", "Mix Modulation Selector", "Filter Type", "OSC1 LFO1 Level Mod", "OSC2 LFO2 Level Mod", "OSC3 A/D ENV Level Mod", "Noise LFO1 Level Mod", "RING1*2 LFO1 Level Mod", "Audio Input LFO1 Level Mod", "OSC 1,2,3 Waveform Keysync Phase", "Noise Type", "Arpeggiator Pattern", "Filter Frequency Velocity Control", "Program Name 1", "Program Name 2", "Program Name 3", "Program Name 4", "Program Name 5", "Program Name 6", "Program Name 7", "Program Name 8", "Program Name 9", "Program Name 10", "Program Name 11", "Program Name 12", "Program Name 13", "Program Name 14", "Program Name 15", "Program Name 16", "Arpeggiator Pattern Velocity Mode", "Fixed Note Control", "LFO1 Output Level Velocity Control", "LFO2 Output Level Velocity Control", "OSC1 LFO2 Level Mod", "OSC 2>3 FM LFO1 Depth Mod", "Drum Note On-time", "Not Used", "Not Used", "Category", "Expression Pedal Controller Number", "Footswitch Function", "Part Level", "Part Output", "Part MIDI Channel", "Part Low Note Limit", "Part High Note Limit", "Part Semitone Offset", "Part Cent Offset", "Part Velocity Function", "Part Original Program Bank", "Part Original Program Number", "Performance Part Edit Selection", "Performance Part On Selection", "Performance Tempo BPM", "Performance Name 1", "Performance Name 2", "Performance Name 3", "Performance Name 4", "Performance Name 5", "Performance Name 6", "Performance Name 7", "Performance Name 8", "Performance Name 9", "Performance Name 10", "Performance Name 11", "Performance Name 12", "Performance Name 13", "Performance Name 14", "Performance Name 15", "Performance Name 16", "Performance Vocoder Part Selection", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used", "Not Used"];
+var KS_CENTRED = [4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 48, 49, 50, 51, 52, 53, 54, 55, 57, 58, 61, 66, 81, 82, 83, 86, 92, 98, 108, 111, 114, 117, 141, 142, 143, 144, 145, 146, 150, 169, 170, 171, 172, 184, 185];
+var KS_CENTRED_SET = {};
+(function () { for (var q = 0; q < KS_CENTRED.length; q++) KS_CENTRED_SET[KS_CENTRED[q]] = true; })();
+var KS_SECTIONS = [[0, "Voice"], [6, "Oscillators"], [37, "Mixer"], [43, "Filter"], [56, "FM 2>3"], [61, "Amp envelope"],
+    [66, "Mod envelope"], [71, "LFOs"], [81, "Amplitude mod"], [84, "Arpeggiator"], [89, "Effects"], [125, "Waveforms, LFO, filter"],
+    [151, "Program name"], [167, "Arp, fixed note, category"], [179, "Part"], [189, "Performance"], [209, "not used"]];
+function isKS(m) { return m && m.length === 270 && m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m[4] === 0x01 && (m[5] === 0x41 || m[5] === 0x42); }
+function ksSection(n) { var t = "", q; for (q = 0; q < KS_SECTIONS.length; q++) if (KS_SECTIONS[q][0] <= n) t = KS_SECTIONS[q][1]; return t; }
+function ksParam(m, pos) {                       // "   Filter Frequency (46)", centred values also "= +5"
+    var n = pos - 13;
+    if (!isKS(m) || n < 0 || n > 255) return "";
+    var t = "   " + KS_PARAMS[n] + " (" + n + ")";
+    if (KS_CENTRED_SET[n]) { var v = m[pos] - 64; t += "  = " + (v > 0 ? "+" : "") + v; }
+    return t;
+}
 var ROLAND_CMD = { 0x11: "RQ1 Request", 0x12: "DT1 Data", 0x40: "WSD Want to send", 0x41: "RQD Request", 0x42: "DAT Data",
     0x43: "ACK Acknowledge", 0x45: "EOD End of data", 0x4E: "ERR Error", 0x4F: "RJC Rejection" };
 var D10 = "D-10/D-110/MT-32";
@@ -134,8 +153,7 @@ function isD10Data(m) { return isD10(m) && (m[4] === 0x12 || m[4] === 0x42); }  
 
 // fixed text fields for models whose layout we know: [{s: first byte, n: length}], the first one is the name
 function knownText(m) {
-    if (m.length === 270 && m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m[4] === 0x01 && m[5] === 0x42)
-        return [{ s: 0xA4, n: 16 }, { s: 0xCD, n: 16 }];        // Xio sound: name, and "K-STATION PROG"
+    if (isKS(m)) return [{ s: 0xA4, n: 16 }, { s: 0xCD, n: 16 }];   // KS program: program name, performance name
     if (isD10Data(m)) {                                          // D-10 family: tone names (10) and patch names (16), from the address map
         var runs = [], st = a7(m[5], m[6], m[7]), p, ar, last = null;
         for (p = 8; p < m.length - 2; p++) {
@@ -560,6 +578,18 @@ function msgInfo(m, i) {                        // what to colour and label in o
         row = Math.floor(fl[x].i / 16);
         labels[row] = (labels[row] ? labels[row] + "  " : "") + fl[x].label;
     }
+    if (isKS(m)) {                                               // KS program: the sections in each row
+        for (row = 0; row * 16 < m.length; row++) {
+            var secs = [], p2, sc, named = false;
+            for (p2 = row * 16; p2 < row * 16 + 16; p2++) if (mask[p2]) named = true;
+            if (named) continue;                                 // rows with the names show the names, not long labels
+            for (p2 = Math.max(row * 16, 13); p2 < row * 16 + 16 && p2 < 269; p2++) {
+                sc = ksSection(p2 - 13);
+                if (secs[secs.length - 1] !== sc) secs.push(sc);
+            }
+            if (secs.length) labels[row] = (labels[row] ? labels[row] + "  " : "") + secs.join(" / ");
+        }
+    }
     if (isD10Data(m)) {                                          // a new tone / timbre / patch starts in this row
         var st = a7(m[5], m[6], m[7]), p, ar, seen = {};
         for (p = 9; p < m.length - 2; p++) {
@@ -689,7 +719,7 @@ function showByte(m, pos, i) {
 function readout(m, pos) {
     var b = m[pos];
     var asc = b >= 0x20 && b <= 0x7E ? "  '" + String.fromCharCode(b) + "'" : "";
-    return "Byte " + off4(pos) + ":  " + hx(b) + "h  =  " + b + " dec" + asc + rolandAddr(m, pos);
+    return "Byte " + off4(pos) + ":  " + hx(b) + "h  =  " + b + " dec" + asc + rolandAddr(m, pos) + ksParam(m, pos);
 }
 
 // Roland DT1: where a data byte lives in the synth's memory = start address + offset, counted in 7-bit steps (7F + 1 = 01 00)
@@ -742,6 +772,9 @@ function editText(i, k, val) {                  // typed into the text column of
         status("This row has no name letters - change its bytes instead"); redrawMsg(i); return;
     }
     for (j = k + fi; j < k + 16 && j < m.length - 1 && info.mask[j]; j++) targets.push(j);
+    var kt = knownText(m), q;                                        // a name that starts in this row and runs on
+    for (q = 0; kt && q < kt.length; q++)                            // into the next row is changed as a whole
+        if (kt[q].s === targets[0] && kt[q].n > targets.length) { targets = []; for (j = kt[q].s; j < kt[q].s + kt[q].n; j++) targets.push(j); }
     var t = String(val), lab = info.labels[k / 16];
     if (lab && t.indexOf(lab) === 0) t = t.substr(lab.length);
     t = t.replace(/^\s+/, "").replace(/[^\x20-\x7E]/g, "").replace(/@/g, "");
