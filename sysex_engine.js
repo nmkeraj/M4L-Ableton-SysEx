@@ -710,8 +710,13 @@ function fixChecksum(m) {                       // Roland DT1: checksum = 128 - 
 
 function edit() {                               // from the grid: col row value...
     var a = arrayfromargs(arguments), col = a[0], r = a[1], val = a.slice(2).join(" ");
-    if (col === "undo") { undo(); return; }                          // the Undo / Redo buttons in the Data window
-    if (col === "redo") { redo(); return; }
+    if (col === "undo" || col === "redo") {                         // the Undo / Redo buttons in the Data window:
+        var now = new Date().getTime();                              // one click = one step, even if the button
+        if (col === lastStepCmd && now - lastStepAt < 300) return;   // sends its click twice (bang and 1)
+        lastStepCmd = col; lastStepAt = now;
+        if (col === "undo") undo(); else redo();
+        return;
+    }
     var ri = rowInfo[r];
     if (!ri) return;
     var m = cache[ri.m];
@@ -1064,7 +1069,7 @@ function autoSaveDump(msgs) {                   // returns the end of the "Recei
 // Every change made with the device can be undone, newest first: a byte or text changed in the Data
 // window, ins / del, Clear and Load; Redo puts an undone change back. Dumps that arrived after a
 // Clear or Load are kept either way. A new change empties the Redo list.
-var undoStack = [], redoStack = [], UNDO_MAX = 50;
+var undoStack = [], redoStack = [], UNDO_MAX = 50, lastStepCmd = "", lastStepAt = 0;
 function pushUndo(e) { undoStack.push(e); if (undoStack.length > UNDO_MAX) undoStack.shift(); redoStack = []; }
 
 // applies a record and returns the record that reverses it (or null if it can't be applied)
