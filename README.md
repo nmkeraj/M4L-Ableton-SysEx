@@ -7,6 +7,7 @@ Version 1 is CF SysEx Recorder, the device this one was built from. Version 2.0.
 ## Install
 - Keep `SysEx_Dump_Send.amxd` and `sysex_engine.js` in the same folder. Don't rename `sysex_engine.js`: the device loads it by that name.
 - Drag the `.amxd` onto a MIDI track. Set MIDI From / MIDI To to your synth and arm the track (or Monitor In).
+- Give it a MIDI track of its own, with no instrument (VST synth) and no other devices. An instrument takes over the track's MIDI To, so the SysEx would not reach the synth; audio effects like EQ Eight have nothing to work on there. Play the synth from another track.
 - Live Settings > Link, Tempo & MIDI: synth input and output **Track** on, not a Control Surface. Close MIDI-OX.
 - The status line should read `Listening`.
 - To update, replace both files: the name stays the same, so Live sets that use the device get the new version. This branch (`main`) always holds the current version; older ones are in the `archive/` branches.
