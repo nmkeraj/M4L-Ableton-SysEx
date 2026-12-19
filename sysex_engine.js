@@ -710,7 +710,8 @@ function fixChecksum(m) {                       // Roland DT1: checksum = 128 - 
 
 function edit() {                               // from the grid: col row value...
     var a = arrayfromargs(arguments), col = a[0], r = a[1], val = a.slice(2).join(" ");
-    if (col === "undo") { undo(); return; }                          // the Undo button in the Data window
+    if (col === "undo") { undo(); return; }                          // the Undo / Redo buttons in the Data window
+    if (col === "redo") { redo(); return; }
     var ri = rowInfo[r];
     if (!ri) return;
     var m = cache[ri.m];
@@ -1023,7 +1024,7 @@ function store() {
 function restore() {
     var a = arrayfromargs(arguments), key = a.join(" "), msgs = [], i, j, h, m;
     if (a[0] !== "sx1" || key === storedKey) return;                  // our own echo, or not our data
-    storedKey = key; undoStack = [];
+    storedKey = key; undoStack = []; redoStack = [];
     folder = a[1] && a[1] !== "-" ? String(a[1]) : "";
     for (i = 2; i < a.length; i++) {
         h = String(a[i]); m = [];
@@ -1059,31 +1060,44 @@ function autoSaveDump(msgs) {                   // returns the end of the "Recei
     return err ? " - Auto Save FAILED: " + err : " - saved " + base(p);
 }
 
-// ------------------------------------------------------------------ undo
+// ------------------------------------------------------------------ undo / redo
 // Every change made with the device can be undone, newest first: a byte or text changed in the Data
-// window, ins / del, Clear and Load. Dumps that arrived after a Clear or Load are kept when it is undone.
-var undoStack = [], UNDO_MAX = 50;
-function pushUndo(e) { undoStack.push(e); if (undoStack.length > UNDO_MAX) undoStack.shift(); }
-function undo() {
-    if (sending) { status("Busy sending"); return; }
-    var e = undoStack.pop(), j, q;
-    if (!e) { status("Nothing to undo"); return; }
-    if (e.obj) {                                                     // one message: put its old bytes back
+// window, ins / del, Clear and Load; Redo puts an undone change back. Dumps that arrived after a
+// Clear or Load are kept either way. A new change empties the Redo list.
+var undoStack = [], redoStack = [], UNDO_MAX = 50;
+function pushUndo(e) { undoStack.push(e); if (undoStack.length > UNDO_MAX) undoStack.shift(); redoStack = []; }
+
+// applies a record and returns the record that reverses it (or null if it can't be applied)
+function applyChange(e) {
+    var inv, j, q;
+    if (e.obj) {                                                     // one message: put the other bytes in
         j = cache.indexOf(e.obj);
-        if (j < 0) { status("Can't undo " + e.what + " - that message is no longer in the cache"); return; }
+        if (j < 0) return null;
+        inv = { obj: e.obj, before: e.obj.slice(0), edited: edited, what: e.what };
         var sameLen = e.obj.length === e.before.length;
         e.obj.length = 0;
         for (q = 0; q < e.before.length; q++) e.obj.push(e.before[q]);
         edited = e.edited; lastMsg = e.obj; lastIn = "";
-        if (rowInfo.length) { if (sameLen) { hl = null; redrawMsg(j); setHi(j, [], -1); } else data(); }
-        refresh();
-    } else {                                                         // Clear or Load: the old cache, plus anything received since
+        if (rowInfo.length) { if (sameLen) { hl = null; redrawMsg(j); } else data(); }
+    } else {                                                         // Clear or Load: swap the cache, keep what was received since
+        inv = { before: cache.slice(0, e.kept), kept: e.before.length, edited: edited, what: e.what };
         cache = e.before.concat(cache.slice(e.kept));
         edited = e.edited; lastMsg = cache.length ? cache[cache.length - 1] : null; lastIn = "";
         if (rowInfo.length) data();
-        refresh();
     }
-    status("Undone: " + e.what + (undoStack.length ? "" : " - nothing more to undo"));
+    refresh();
+    return inv;
+}
+function undo() { stepChange(undoStack, redoStack, "Undone", "undo"); }
+function redo() { stepChange(redoStack, undoStack, "Redone", "redo"); }
+function stepChange(from, to, done, word) {
+    if (sending) { status("Busy sending"); return; }
+    var e = from.pop();
+    if (!e) { status("Nothing to " + word); return; }
+    var inv = applyChange(e);
+    if (!inv) { status("Can't " + word + " " + e.what + " - that message is no longer in the cache"); return; }
+    to.push(inv);
+    status(done + ": " + e.what + (from.length ? "" : " - nothing more to " + word));
 }
 
 function clear() {
