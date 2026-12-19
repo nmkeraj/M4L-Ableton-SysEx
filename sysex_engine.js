@@ -710,6 +710,7 @@ function fixChecksum(m) {                       // Roland DT1: checksum = 128 - 
 
 function edit() {                               // from the grid: col row value...
     var a = arrayfromargs(arguments), col = a[0], r = a[1], val = a.slice(2).join(" ");
+    if (col === "undo") { undo(); return; }                          // the Undo button in the Data window
     var ri = rowInfo[r];
     if (!ri) return;
     var m = cache[ri.m];

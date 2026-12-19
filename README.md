@@ -21,7 +21,6 @@ Version 1 is CF SysEx Recorder, the device this one was built from. Version 2.0.
 | Data | Hex window: known header bytes green, name bytes blue, labels on the right |
 | Clear | Empties the cache |
 | Test | Sends the Identity Request `F0 7E 7F 06 01 F7` |
-| Undo | Takes back the last change, newest first, up to 50: a byte or text changed in the Data window, `ins` / `del`, Clear and Load. Dumps that arrived after a Clear or Load stay when it is undone. The status line says what was undone |
 
 Request box: type hex `F0 ... F7` and press Enter. For Roland RQ1 (`F0 41 dev model 11` + 3 address + 3 size bytes) you can leave out the checksum: the device adds it. A wrong RQ1 or DT1 checksum is corrected. The box then shows what was really sent, and the status line says so, e.g. `Request sent - Roland checksum added (05)`. Other messages (Novation, Identity Request, other makers) are sent exactly as typed.
 
@@ -52,6 +51,7 @@ Use it to see what a synth's knobs or a software editor send: route the editor's
 - **Delete bytes:** double-click a byte, type `del` (that byte) or `del 4` (it and the next 3) and press Enter.
 - `F0`/`F7` can't be changed or deleted, and nothing goes before `F0`. In Roland DT1 messages the checksum byte can't be deleted, and inserting just before `F7` puts the bytes before the checksum. The checksum is recalculated after every change.
 - Bytes and text update each other.
+- **Undo** (button at the top of the Data window) takes back the last change, newest first, up to 50: a byte or text changed here, `ins` / `del`, and also Clear and Load. Dumps that arrived after a Clear or Load stay when it is undone. The status line says what was undone.
 - The byte you click or change gets a yellow background, and if it is a name letter that letter is marked in the text on the right, e.g. `[B]ig Bass`. Click the text of a row and the bytes of its letters turn yellow.
 - Then Save or Send.
 
