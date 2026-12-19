@@ -51,7 +51,7 @@ Use it to see what a synth's knobs or a software editor send: route the editor's
 - **Delete bytes:** double-click a byte, type `del` (that byte) or `del 4` (it and the next 3) and press Enter.
 - `F0`/`F7` can't be changed or deleted, and nothing goes before `F0`. In Roland DT1 messages the checksum byte can't be deleted, and inserting just before `F7` puts the bytes before the checksum. The checksum is recalculated after every change.
 - Bytes and text update each other.
-- **Undo / Redo** (buttons at the top of the Data window): Undo takes back the last change, newest first, up to 50: a byte or text changed here, `ins` / `del`, and also Clear and Load. Redo puts an undone change back; a new change empties the Redo list. Dumps that arrived after a Clear or Load stay either way. The status line says what was undone or redone.
+- **Undo / Redo** (buttons at the top of the Data window): Undo takes back the last change, newest first, up to 50: a byte or text changed here, `ins` / `del`, and also Clear and Load. Redo puts an undone change back; a new change empties the Redo list. Dumps that arrived after a Clear or Load stay either way. The status line says what was undone or redone. A button is greyed out when there is nothing to undo or redo, so a lit Undo means something was changed; the main window also shows "- edited" after the cache line.
 - The byte you click or change gets a yellow background, and if it is a name letter that letter is marked in the text on the right, e.g. `[B]ig Bass`. Click the text of a row and the bytes of its letters turn yellow.
 - Then Save or Send.
 

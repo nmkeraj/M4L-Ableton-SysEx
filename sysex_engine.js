@@ -665,6 +665,7 @@ function data() {
     var rows = 0, i, k, r = 0, info;
     for (i = 0; i < cache.length; i++) rows += 1 + Math.ceil(cache[i].length / 16);
     outlet(1, "open");
+    undoButtons(true);
     outlet(1, ["title", "SysEx Data"]);           // bytes may have moved: clear the old readout
     outlet(1, "cols", 18);
     outlet(1, "rows", Math.max(rows, 1));
@@ -1029,7 +1030,7 @@ function store() {
 function restore() {
     var a = arrayfromargs(arguments), key = a.join(" "), msgs = [], i, j, h, m;
     if (a[0] !== "sx1" || key === storedKey) return;                  // our own echo, or not our data
-    storedKey = key; undoStack = []; redoStack = [];
+    storedKey = key; undoStack = []; redoStack = []; undoButtons();
     folder = a[1] && a[1] !== "-" ? String(a[1]) : "";
     for (i = 2; i < a.length; i++) {
         h = String(a[i]); m = [];
@@ -1070,7 +1071,15 @@ function autoSaveDump(msgs) {                   // returns the end of the "Recei
 // window, ins / del, Clear and Load; Redo puts an undone change back. Dumps that arrived after a
 // Clear or Load are kept either way. A new change empties the Redo list.
 var undoStack = [], redoStack = [], UNDO_MAX = 50, lastStepCmd = "", lastStepAt = 0;
-function pushUndo(e) { undoStack.push(e); if (undoStack.length > UNDO_MAX) undoStack.shift(); redoStack = []; }
+function pushUndo(e) { undoStack.push(e); if (undoStack.length > UNDO_MAX) undoStack.shift(); redoStack = []; undoButtons(); }
+// Undo / Redo are greyed out when there is nothing to undo / redo
+var undoShown = -1, redoShown = -1;
+function undoButtons(force) {
+    var u = undoStack.length ? 1 : 0, r = redoStack.length ? 1 : 0;
+    if (force || u !== undoShown) outlet(1, ["undoon", u]);
+    if (force || r !== redoShown) outlet(1, ["redoon", r]);
+    undoShown = u; redoShown = r;
+}
 
 // applies a record and returns the record that reverses it (or null if it can't be applied)
 function applyChange(e) {
@@ -1100,8 +1109,8 @@ function stepChange(from, to, done, word) {
     var e = from.pop();
     if (!e) { status("Nothing to " + word); return; }
     var inv = applyChange(e);
-    if (!inv) { status("Can't " + word + " " + e.what + " - that message is no longer in the cache"); return; }
-    to.push(inv);
+    if (!inv) { undoButtons(); status("Can't " + word + " " + e.what + " - that message is no longer in the cache"); return; }
+    to.push(inv); undoButtons();
     status(done + ": " + e.what + (from.length ? "" : " - nothing more to " + word));
 }
 
