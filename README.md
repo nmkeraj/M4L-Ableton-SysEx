@@ -2,6 +2,8 @@
 
 A Max for Live MIDI device for Ableton Live 12 that captures, shows, edits, saves and resends synth SysEx dumps.
 
+![SysEx Dump Send in Live](images/device.png)
+
 Version 1 is CF SysEx Recorder, the device this one was built from. Version 2.0.0 is this device.
 
 ## Install
