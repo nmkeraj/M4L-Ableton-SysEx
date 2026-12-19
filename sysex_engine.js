@@ -543,6 +543,29 @@ function textMask(m) {
 
 var rowInfo = [];                               // grid row -> {m: message index, k: first byte, head: true for header rows}
 
+// highlight: the byte(s) being looked at or changed get a yellow background, and a name letter
+// is marked [x] in the text on the right, so byte and letter can be found in each other
+var hl = null;                                  // {m: message index, pos: [byte offsets], mark: offset of the marked letter or -1}
+var hiDirty = {};                               // "row col" of cells that have a yellow background now
+var HI = [255, 230, 120], BG = [255, 255, 255];
+function gridRow(i, k) { for (var r = 0; r < rowInfo.length; r++) if (rowInfo[r] && !rowInfo[r].head && rowInfo[r].m === i && rowInfo[r].k === k) return r; return -1; }
+function paintCell(col, r, on) {
+    var c = on ? HI : BG;
+    outlet(1, ["cell", col, r, "brgb", c[0], c[1], c[2]]);
+    if (on) hiDirty[r + " " + col] = true; else delete hiDirty[r + " " + col];
+}
+function setHi(i, pos, mark) {
+    var old = hl, q, r, k, done = {};
+    hl = { m: i, pos: pos, mark: mark };
+    if (old) for (q = 0; q < old.pos.length; q++) {               // the old ones back to white
+        k = old.pos[q] - old.pos[q] % 16; r = gridRow(old.m, k);
+        if (r >= 0 && !(old.m === i && pos.indexOf(old.pos[q]) >= 0)) paintCell(1 + old.pos[q] - k, r, false);
+    }
+    if (old && old.mark >= 0 && old.m < cache.length) { k = old.mark - old.mark % 16; r = gridRow(old.m, k); if (r >= 0) { renderRow(old.m, k, r, msgInfo(cache[old.m], old.m)); done[r] = true; } }
+    for (q = 0; q < pos.length; q++) { k = pos[q] - pos[q] % 16; r = gridRow(i, k); if (r >= 0) paintCell(1 + pos[q] - k, r, true); }
+    if (mark >= 0) { k = mark - mark % 16; r = gridRow(i, k); if (r >= 0 && !done[r]) renderRow(i, k, r, msgInfo(cache[i], i)); }
+}
+
 // ------------------------------------------------------------------ compare
 // Every message is compared with the nearest earlier message of the same kind (same length and
 // same maker / type / model bytes). Bytes that differ are shown red in the Data window, so you
@@ -616,15 +639,19 @@ function renderHead(i, r, info) {
 }
 
 function renderRow(i, k, r, info) {
-    var m = cache[i], j, txt = "", col;
+    var m = cache[i], j, txt = "", col, ch, on;
     outlet(1, ["set", 0, r, ("000" + k.toString(16).toUpperCase()).slice(-4)]);
     for (j = k; j < k + 16; j++) {
         col = 1 + j - k;
         if (j >= m.length) { outlet(1, ["set", col, r, ""]); continue; }
         outlet(1, ["set", col, r, hx(m[j])]);
-        if (info.changed[j]) { outlet(1, ["cell", col, r, "frgb", 220, 0, 0]); txt += info.mask[j] ? String.fromCharCode(m[j]) : " "; }
+        on = hl && hl.m === i && hl.pos.indexOf(j) >= 0;
+        if (on || hiDirty[r + " " + col]) paintCell(col, r, on);
+        ch = info.mask[j] ? String.fromCharCode(m[j]) : " ";
+        if (hl && hl.m === i && hl.mark === j && info.mask[j]) ch = "[" + ch + "]";
+        if (info.changed[j]) { outlet(1, ["cell", col, r, "frgb", 220, 0, 0]); txt += ch; }
         else if (info.known[j]) { outlet(1, ["cell", col, r, "frgb", 0, 140, 60]); txt += " "; }
-        else if (info.mask[j]) { outlet(1, ["cell", col, r, "frgb", 0, 70, 230]); txt += String.fromCharCode(m[j]); }
+        else if (info.mask[j]) { outlet(1, ["cell", col, r, "frgb", 0, 70, 230]); txt += ch; }
         else { outlet(1, ["cell", col, r, "frgb", 0, 0, 0]); txt += " "; }
     }
     txt = txt.replace(/^\s+|\s+$/g, "");
@@ -647,7 +674,7 @@ function data() {
     outlet(1, "rowheight", 18);
     outlet(1, "selmode", 5);                    // 5 = inline edit: double-click a cell to type in it
     outlet(1, "clear", "all");
-    rowInfo = [];
+    rowInfo = []; hl = null; hiDirty = {};
     if (cache.length === 0) outlet(1, ["set", 0, 0, "empty"]);
     for (i = 0; i < cache.length; i++) {
         info = msgInfo(cache[i], i);
@@ -695,13 +722,16 @@ function edit() {                               // from the grid: col row value.
     var s = String(val).replace(/^0x/i, "").replace(/\s/g, "");
     var v = parseInt(s, 16);
     if (s === "" || isNaN(v)) { redrawMsg(ri.m); return; }
-    if (v === m[pos]) { showByte(m, pos, ri.m); return; }             // just a click: show the byte in all formats
+    var info0 = msgInfo(m);
+    if (v === m[pos]) { showByte(m, pos, ri.m); setHi(ri.m, [pos], info0.mask[pos] ? pos : -1); return; }   // just a click: show the byte in all formats
     if (pos === 0 || pos === m.length - 1) { status("F0 and F7 cannot be changed"); redrawMsg(ri.m); return; }
     if (v < 0 || v > 0x7F) { status("A data byte must be 00 to 7F"); redrawMsg(ri.m); return; }
+    pushUndo({ obj: m, before: m.slice(0), edited: edited, what: "byte " + off4(pos) + " " + hx(m[pos]) + " -> " + hx(v) });
     m[pos] = v;
     fixChecksum(m);
     edited = true;
     redrawMsg(ri.m);
+    setHi(ri.m, [pos], msgInfo(m).mask[pos] ? pos : -1);
 }
 
 function isDT1(m) { return m[1] === 0x41 && m[4] === 0x12 && m.length > 8; }   // same test as fixChecksum
@@ -742,8 +772,9 @@ function insertBytes(i, pos, text) {
     if (bytes.length === 0) bytes = [0];                           // plain "ins" inserts one 00
     if (pos === 0) { status("Nothing can go before F0"); redrawMsg(i); return; }
     if (isDT1(m) && pos === m.length - 1) pos = m.length - 2;     // Roland: new data goes before the checksum
-    cache[i] = m.slice(0, pos).concat(bytes, m.slice(pos));
-    fixChecksum(cache[i]);
+    pushUndo({ obj: m, before: m.slice(0), edited: edited, what: "insert at " + off4(pos) });
+    m.splice.apply(m, [pos, 0].concat(bytes));
+    fixChecksum(m);
     edited = true; lastMsg = cache[i]; lastIn = ""; data(); refresh();                       // refresh: the byte count changed
     status("Inserted " + bytes.length + " byte" + (bytes.length > 1 ? "s" : "") + " at " + off4(pos));
 }
@@ -755,8 +786,9 @@ function deleteBytes(i, pos, text) {
     var end = isDT1(m) ? m.length - 2 : m.length - 1;           // never the F7, nor the Roland checksum
     if (pos >= end) { status("The Roland checksum cannot be deleted - it is recalculated"); redrawMsg(i); return; }
     n = Math.min(n, end - pos);
-    cache[i] = m.slice(0, pos).concat(m.slice(pos + n));
-    fixChecksum(cache[i]);
+    pushUndo({ obj: m, before: m.slice(0), edited: edited, what: "delete at " + off4(pos) });
+    m.splice(pos, n);
+    fixChecksum(m);
     edited = true; lastMsg = cache[i]; lastIn = ""; data(); refresh();                       // refresh: the byte count changed
     status("Deleted " + n + " byte" + (n > 1 ? "s" : "") + " at " + off4(pos));
 }
@@ -777,12 +809,16 @@ function editText(i, k, val) {                  // typed into the text column of
         if (kt[q].s === targets[0] && kt[q].n > targets.length) { targets = []; for (j = kt[q].s; j < kt[q].s + kt[q].n; j++) targets.push(j); }
     var t = String(val), lab = info.labels[k / 16];
     if (lab && t.indexOf(lab) === 0) t = t.substr(lab.length);
+    if (hl && hl.m === i && hl.mark >= k && hl.mark < k + 16) t = t.replace(/\[([\x20-\x7E])\]/, "$1");   // the [x] marker is not text
     t = t.replace(/^\s+/, "").replace(/[^\x20-\x7E]/g, "").replace(/@/g, "");
-    if (t.replace(/\s+$/, "") === shown) return;                    // nothing changed
+    if (t.replace(/\s+$/, "") === shown) { setHi(i, targets, -1); return; }   // a click: show its bytes
+    pushUndo({ obj: m, before: m.slice(0), edited: edited, what: "text at " + off4(targets[0]) });
     for (j = 0; j < targets.length; j++) m[targets[j]] = j < t.length ? t.charCodeAt(j) : 0x20;
     fixChecksum(m);
     edited = true;
+    hl = null;
     redrawMsg(i);
+    setHi(i, targets, -1);
 }
 
 // ------------------------------------------------------------------ files
@@ -851,6 +887,7 @@ function load() {
     f.close();
     var msgs = isSmf(arr) ? smfSysex(arr) : isTxt(arr) ? txtSysex(arr) : splitMsgs(arr);
     if (msgs.length === 0) { status("No SysEx found in " + base(p)); return; }
+    pushUndo({ before: cache.slice(0), kept: msgs.length, edited: edited, what: "Load " + base(p) });
     cache = msgs; lastMsg = msgs[msgs.length - 1]; lastIn = ""; edited = false; folder = dirOf(p);
     refresh();
     status("Loaded " + base(p) + " - " + msgs.length + (msgs.length === 1 ? " msg" : " msgs"));
@@ -984,7 +1021,7 @@ function store() {
 function restore() {
     var a = arrayfromargs(arguments), key = a.join(" "), msgs = [], i, j, h, m;
     if (a[0] !== "sx1" || key === storedKey) return;                  // our own echo, or not our data
-    storedKey = key;
+    storedKey = key; undoStack = [];
     folder = a[1] && a[1] !== "-" ? String(a[1]) : "";
     for (i = 2; i < a.length; i++) {
         h = String(a[i]); m = [];
@@ -1020,7 +1057,35 @@ function autoSaveDump(msgs) {                   // returns the end of the "Recei
     return err ? " - Auto Save FAILED: " + err : " - saved " + base(p);
 }
 
+// ------------------------------------------------------------------ undo
+// Every change made with the device can be undone, newest first: a byte or text changed in the Data
+// window, ins / del, Clear and Load. Dumps that arrived after a Clear or Load are kept when it is undone.
+var undoStack = [], UNDO_MAX = 50;
+function pushUndo(e) { undoStack.push(e); if (undoStack.length > UNDO_MAX) undoStack.shift(); }
+function undo() {
+    if (sending) { status("Busy sending"); return; }
+    var e = undoStack.pop(), j, q;
+    if (!e) { status("Nothing to undo"); return; }
+    if (e.obj) {                                                     // one message: put its old bytes back
+        j = cache.indexOf(e.obj);
+        if (j < 0) { status("Can't undo " + e.what + " - that message is no longer in the cache"); return; }
+        var sameLen = e.obj.length === e.before.length;
+        e.obj.length = 0;
+        for (q = 0; q < e.before.length; q++) e.obj.push(e.before[q]);
+        edited = e.edited; lastMsg = e.obj; lastIn = "";
+        if (rowInfo.length) { if (sameLen) { hl = null; redrawMsg(j); setHi(j, [], -1); } else data(); }
+        refresh();
+    } else {                                                         // Clear or Load: the old cache, plus anything received since
+        cache = e.before.concat(cache.slice(e.kept));
+        edited = e.edited; lastMsg = cache.length ? cache[cache.length - 1] : null; lastIn = "";
+        if (rowInfo.length) data();
+        refresh();
+    }
+    status("Undone: " + e.what + (undoStack.length ? "" : " - nothing more to undo"));
+}
+
 function clear() {
+    if (cache.length) pushUndo({ before: cache.slice(0), kept: 0, edited: edited, what: "Clear" });
     cache = []; lastMsg = null; lastIn = ""; edited = false; emptyOk = true;
     refresh();
     status("Cleared");
