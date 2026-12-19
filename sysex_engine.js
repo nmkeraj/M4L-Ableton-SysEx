@@ -714,7 +714,7 @@ function edit() {                               // from the grid: col row value.
     if (!ri) return;
     var m = cache[ri.m];
     if (!ri.head && col === 17) { editText(ri.m, ri.k, val); return; }
-    if (ri.head || col < 1 || col > 16) { redrawMsg(ri.m); return; }
+    if (ri.head || col < 1 || col > 16) { redrawMsg(ri.m); setHi(ri.m, [], -1); return; }   // no byte here: nothing highlighted
     var pos = ri.k + col - 1;
     if (pos >= m.length) return;
     var cmd = String(val).replace(/^\s+|\s+$/g, "").match(/^(ins|del)\b\s*(.*)$/i);
@@ -800,8 +800,9 @@ function editText(i, k, val) {                  // typed into the text column of
     if (fi < 0) {
         var typed = String(val), lb = info.labels[k / 16];
         if (lb && typed.indexOf(lb) === 0) typed = typed.substr(lb.length);
-        if (typed.replace(/\s/g, "") === "") return;                 // just a click on an empty cell
-        status("This row has no name letters - change its bytes instead"); redrawMsg(i); return;
+        if (hl && hl.mark >= k && hl.mark < k + 16) typed = typed.replace(/\[([\x20-\x7E])\]/, "$1");
+        if (typed.replace(/\s/g, "") === "") { setHi(i, [], -1); return; }   // a click on a row without letters
+        status("This row has no name letters - change its bytes instead"); redrawMsg(i); setHi(i, [], -1); return;
     }
     for (j = k + fi; j < k + 16 && j < m.length - 1 && info.mask[j]; j++) targets.push(j);
     var kt = knownText(m), q;                                        // a name that starts in this row and runs on
