@@ -64,6 +64,7 @@ To find which bytes belong to a knob: dump the sound, turn **one** knob on the s
   - Clicking a byte names its parameter: `Byte 003B:  45h  =  69 dec  'E'   Filter Frequency (46)`. Parameters centred on 64 also show the signed value: `OSC1 Semitone (7)  = +5`.
   - Data window rows are labelled by section (Voice, Oscillators, Mixer, Filter, FM 2>3, envelopes, LFOs, Arpeggiator, Effects, Part, Performance).
   - Two 16-character text fields: the program name at `00A4` and the performance name at `00CD` (often "K-STATION PROG").
+  - Bytes `00DE`-`010C` (parameters 209-255) are unused on the X-Station but hold data on the Xio; they are labelled "not in X-Station map".
   - Some bytes hold several settings packed together, e.g. byte `000D` = unison, voice type and filter type; they are named but not split into bits.
   - Parameter names and positions come from the [X-Station Voice Editor](https://github.com/inteyes/X-Station-Voice-Editor) by inteyes.
 - **Roland** `41`: device (`10` = 17), model, command: `11` RQ1, `12` DT1, and the handshake commands `40` WSD, `41` RQD, `42` DAT, `43` ACK, `45` EOD, `4E` ERR, `4F` RJC.

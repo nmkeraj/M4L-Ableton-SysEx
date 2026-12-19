@@ -94,13 +94,13 @@ var KS_CENTRED_SET = {};
 (function () { for (var q = 0; q < KS_CENTRED.length; q++) KS_CENTRED_SET[KS_CENTRED[q]] = true; })();
 var KS_SECTIONS = [[0, "Voice"], [6, "Oscillators"], [37, "Mixer"], [43, "Filter"], [56, "FM 2>3"], [61, "Amp envelope"],
     [66, "Mod envelope"], [71, "LFOs"], [81, "Amplitude mod"], [84, "Arpeggiator"], [89, "Effects"], [125, "Waveforms, LFO, filter"],
-    [151, "Program name"], [167, "Arp, fixed note, category"], [179, "Part"], [189, "Performance"], [209, "not used"]];
+    [151, "Program name"], [167, "Arp, fixed note, category"], [179, "Part"], [189, "Performance"], [209, "not in X-Station map"]];
 function isKS(m) { return m && m.length === 270 && m[1] === 0x00 && m[2] === 0x20 && m[3] === 0x29 && m[4] === 0x01 && (m[5] === 0x41 || m[5] === 0x42); }
 function ksSection(n) { var t = "", q; for (q = 0; q < KS_SECTIONS.length; q++) if (KS_SECTIONS[q][0] <= n) t = KS_SECTIONS[q][1]; return t; }
 function ksParam(m, pos) {                       // "   Filter Frequency (46)", centred values also "= +5"
     var n = pos - 13;
     if (!isKS(m) || n < 0 || n > 255) return "";
-    var t = "   " + KS_PARAMS[n] + " (" + n + ")";
+    var t = "   " + (n >= 209 ? "Not in the X-Station map" : KS_PARAMS[n]) + " (" + n + ")";
     if (KS_CENTRED_SET[n]) { var v = m[pos] - 64; t += "  = " + (v > 0 ? "+" : "") + v; }
     return t;
 }
@@ -581,7 +581,7 @@ function msgInfo(m, i) {                        // what to colour and label in o
     if (isKS(m)) {                                               // KS program: the sections in each row
         for (row = 0; row * 16 < m.length; row++) {
             var secs = [], p2, sc, named = false;
-            for (p2 = row * 16; p2 < row * 16 + 16; p2++) if (mask[p2]) named = true;
+            for (p2 = row * 16; p2 < row * 16 + 16; p2++) if (mask[p2] && m[p2] > 0x20 && m[p2] <= 0x7E) named = true;   // a letter, not an empty field
             if (named) continue;                                 // rows with the names show the names, not long labels
             for (p2 = Math.max(row * 16, 13); p2 < row * 16 + 16 && p2 < 269; p2++) {
                 sc = ksSection(p2 - 13);
